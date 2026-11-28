@@ -1,16 +1,20 @@
 #include <QtTest>
 
+#include <QAbstractButton>
 #include <QAbstractItemModel>
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QColor>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDockWidget>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
@@ -18,6 +22,7 @@
 #include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QListWidget>
 #include <QKeySequence>
 #include <QPushButton>
@@ -25,8 +30,10 @@
 #include <QListView>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPalette>
 #include <QPoint>
+#include <QPointer>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
@@ -35,15 +42,21 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
 #include <QTreeView>
+#include <QUrl>
+#include <QVector>
 
+#include <atomic>
 #include <functional>
 
+#include "FileOperations.h"
 #include "FileTab.h"
 #include "MainWindow.h"
+#include "OperationsManager.h"
 #include "ThemeManager.h"
 #include "UiPreferences.h"
 
@@ -276,6 +289,67 @@ bool tabReachesButton(QWidget *window, QToolButton *button,
     return button->hasFocus();
 }
 
+bool writeTestFile(const QString &path, const QByteArray &payload)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return false;
+    return f.write(payload) == payload.size() && f.flush();
+}
+
+QByteArray readTestFile(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return f.readAll();
+}
+
+void setCutClipboard(const QStringList &paths, bool cut = true)
+{
+    auto *mime = new QMimeData;
+    QList<QUrl> urls;
+    QByteArray gnome(cut ? "cut" : "copy");
+    for (const QString &path : paths) {
+        const QUrl url = QUrl::fromLocalFile(path);
+        urls << url;
+        gnome += '\n' + url.toEncoded();
+    }
+    mime->setUrls(urls);
+    mime->setData(QStringLiteral("application/x-kde-cutselection"), cut ? QByteArray("1")
+                                                                        : QByteArray("0"));
+    mime->setData(QStringLiteral("x-special/gnome-copied-files"), gnome);
+    QApplication::clipboard()->setMimeData(mime);
+    QMetaObject::invokeMethod(QApplication::clipboard(), "changed",
+                              Q_ARG(QClipboard::Mode, QClipboard::Clipboard));
+}
+
+void pasteInto(FileTab *tab)
+{
+    tab->setFocus();
+    QTest::keyClick(tab, Qt::Key_V, Qt::ControlModifier);
+    QApplication::processEvents();
+}
+
+QString operationsPanelText(QDockWidget *panel)
+{
+    QStringList lines;
+    if (panel)
+        for (QLabel *label : panel->findChildren<QLabel *>())
+            lines << label->text();
+    return lines.join(QLatin1Char('\n'));
+}
+
+bool operationsPanelShowsDone(QDockWidget *panel)
+{
+    if (!panel)
+        return false;
+    for (QLabel *label : panel->findChildren<QLabel *>())
+        if (label->isVisible() && label->text().contains(QStringLiteral("concluído")))
+            return true;
+    return false;
+}
+
 } // namespace
 
 class MainWindowTest : public QObject
@@ -320,6 +394,10 @@ private slots:
     void sortIsPerTabAndSurvivesRefresh();
     void paletteChangeKeepsMenusAndFocusReadable();
     void liveThemeReloadKeepsOpenMenuState();
+    void pasteWithManagerKeepsResultsAfterTabSwitch();
+    void closeOriginTabThenCancelPendingConflict();
+    void closeWindowCancelsAndWaitsAsynchronously();
+    void ownClipboardRewriteDoesNotConsumeNextBatch();
 };
 
 void MainWindowTest::shortcutActionsHaveReadableLabels()
@@ -2341,6 +2419,232 @@ void MainWindowTest::liveThemeReloadKeepsOpenMenuState()
     QVERIFY2(tabReachesButton(&w, viewButton), "Tab não alcançou Visualização após reload ao vivo");
     QVERIFY(viewButton->hasFocus());
     QVERIFY(viewButton->isVisible() && (viewButton->focusPolicy() & Qt::TabFocus));
+}
+
+void MainWindowTest::pasteWithManagerKeepsResultsAfterTabSwitch()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+    const QString src = srcRoot.filePath(QStringLiteral("mover.txt"));
+    QVERIFY(writeTestFile(src, QByteArray("conteudo")));
+
+    MainWindow w(srcRoot.path());
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto *tabs = w.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    QAction *newTab = findAction(&w, QStringLiteral("Nova aba"));
+    QVERIFY(newTab);
+    newTab->trigger();
+    QCOMPARE(tabs->count(), 2);
+    auto *destination = qobject_cast<FileTab *>(tabs->widget(1));
+    QVERIFY(destination);
+    QVERIFY(destination->goTo(dstRoot.path()));
+
+    auto *panel = w.findChild<QDockWidget *>(QStringLiteral("operationsPanel"));
+    QVERIFY(panel);
+    setCutClipboard(QStringList{src});
+    pasteInto(destination);
+
+    QTRY_VERIFY_WITH_TIMEOUT(operationsPanelText(panel).contains(dstRoot.path()), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(operationsPanelShowsDone(panel), 10000);
+    tabs->setCurrentIndex(0);
+    QVERIFY(panel->isVisible());
+    QVERIFY(operationsPanelShowsDone(panel));
+    QVERIFY(operationsPanelText(panel).contains(QStringLiteral("mover.txt")));
+    QVERIFY(!QFileInfo::exists(src));
+    QCOMPARE(readTestFile(dstRoot.filePath(QStringLiteral("mover.txt"))), QByteArray("conteudo"));
+}
+
+void MainWindowTest::closeOriginTabThenCancelPendingConflict()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+    const QString src = srcRoot.filePath(QStringLiteral("wait.txt"));
+    const QString dst = dstRoot.filePath(QStringLiteral("wait.txt"));
+    QVERIFY(writeTestFile(src, QByteArray("origem")));
+    QVERIFY(writeTestFile(dst, QByteArray("destino")));
+
+    std::atomic<bool> conflictReached{false};
+    std::atomic<bool> releaseConflict{false};
+    setConflictPendingHookForTests([&] {
+        conflictReached.store(true);
+        while (!releaseConflict.load())
+            QThread::msleep(1);
+    });
+    const auto resetHook = qScopeGuard([] { setConflictPendingHookForTests({}); });
+
+    MainWindow w(srcRoot.path());
+    // O guard deve ser destruído ANTES de w: se uma verificação falhar com o
+    // worker preso no hook, o destrutor de w não pode esperar por ele.
+    const auto releaseAll = qScopeGuard([&] { releaseConflict.store(true); });
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto *tabs = w.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    QAction *newTab = findAction(&w, QStringLiteral("Nova aba"));
+    QVERIFY(newTab);
+    newTab->trigger();
+    newTab->trigger(); // manter duas abas após fechar a origem
+    QCOMPARE(tabs->count(), 3);
+    auto *destination = qobject_cast<FileTab *>(tabs->widget(1));
+    QVERIFY(destination);
+    QVERIFY(destination->goTo(dstRoot.path()));
+    tabs->setCurrentIndex(1);
+
+    auto *panel = w.findChild<QDockWidget *>(QStringLiteral("operationsPanel"));
+    QVERIFY(panel);
+    setCutClipboard(QStringList{src});
+    pasteInto(destination);
+    QTRY_VERIFY_WITH_TIMEOUT(conflictReached.load(), 3000);
+
+    auto *cancel = panel->findChild<QAbstractButton *>(QStringLiteral("cancelBatch-1"));
+    QVERIFY(cancel);
+    QVERIFY(cancel->isEnabled());
+    auto *closeButton = qobject_cast<QAbstractButton *>(
+        tabs->tabBar()->tabButton(0, QTabBar::RightSide));
+    QVERIFY(closeButton);
+    closeButton->click();
+    QCOMPARE(tabs->count(), 2);
+    QVERIFY(cancel->isEnabled()); // o painel continua acessível após fechar a aba de origem
+    QVERIFY(!operationsPanelText(panel).contains(QStringLiteral("encerrando")));
+    auto *skip = panel->findChild<QAbstractButton *>(QStringLiteral("conflictSkip-1"));
+    QVERIFY(skip);
+    QVERIFY(skip->isEnabled());
+
+    cancel->click();
+    releaseConflict.store(true);
+    QTRY_VERIFY_WITH_TIMEOUT(operationsPanelText(panel).contains(QStringLiteral("cancelado")),
+                             10000);
+    QVERIFY(!skip->isEnabled());
+    QCOMPARE(readTestFile(src), QByteArray("origem"));
+    QCOMPARE(readTestFile(dst), QByteArray("destino"));
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("wait (2).txt"))));
+}
+
+void MainWindowTest::closeWindowCancelsAndWaitsAsynchronously()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+    const QString src = srcRoot.filePath(QStringLiteral("blocked.bin"));
+    const QByteArray payload(2 * 1024 * 1024, 'b');
+    QVERIFY(writeTestFile(src, payload));
+
+    std::atomic<bool> chunkReached{false};
+    std::atomic<bool> releaseChunk{false};
+    setAfterChunkHookForTests([&] {
+        if (!chunkReached.exchange(true))
+            while (!releaseChunk.load())
+                QThread::msleep(1);
+    });
+    const auto resetHook = qScopeGuard([] { setAfterChunkHookForTests({}); });
+
+    MainWindow w(srcRoot.path());
+    const auto releaseAll = qScopeGuard([&] { releaseChunk.store(true); });
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto *manager = w.findChild<OperationsManager *>();
+    QVERIFY(manager);
+    manager->setShutdownGraceMsForTests(20);
+    QSignalSpy statusSpy(manager, &OperationsManager::shutdownStatus);
+    QSignalSpy shutdownSpy(manager, &OperationsManager::shutdownFinished);
+    QPointer<MainWindow> windowAlive(&w);
+    QPointer<OperationsManager> managerAlive(manager);
+
+    auto *tabs = w.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    QAction *newTab = findAction(&w, QStringLiteral("Nova aba"));
+    QVERIFY(newTab);
+    newTab->trigger();
+    auto *destination = qobject_cast<FileTab *>(tabs->widget(1));
+    QVERIFY(destination);
+    QVERIFY(destination->goTo(dstRoot.path()));
+    setCutClipboard(QStringList{src}, false); // cópia: forced chunked write mesmo no mesmo volume
+    pasteInto(destination);
+    QTRY_VERIFY_WITH_TIMEOUT(chunkReached.load(), 3000);
+
+    QElapsedTimer timer;
+    timer.start();
+    w.close();
+    QVERIFY2(timer.elapsed() < 1000, "close() não pode bloquear na thread da interface");
+    QVERIFY(windowAlive);
+    QVERIFY(managerAlive);
+    QVERIFY(!w.isHidden());
+    QCOMPARE(shutdownSpy.count(), 0);
+
+    auto shutdownStatusSaysClosing = [&statusSpy] {
+        for (int i = 0; i < statusSpy.count(); ++i)
+            if (statusSpy.at(i).at(0).toString().contains(QStringLiteral("encerrando")))
+                return true;
+        return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(shutdownStatusSaysClosing(), 3000);
+    QCOMPARE(shutdownSpy.count(), 0);
+
+    releaseChunk.store(true);
+    QVERIFY(shutdownSpy.wait(10000));
+    QTRY_VERIFY_WITH_TIMEOUT(w.isHidden(), 3000);
+    QCOMPARE(readTestFile(src), payload);
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("blocked.bin"))));
+}
+
+void MainWindowTest::ownClipboardRewriteDoesNotConsumeNextBatch()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+    const QString first = srcRoot.filePath(QStringLiteral("a.txt"));
+    const QString second = srcRoot.filePath(QStringLiteral("b.txt"));
+    QVERIFY(writeTestFile(first, QByteArray("primeiro")));
+    QVERIFY(writeTestFile(second, QByteArray("segundo")));
+
+    MainWindow w(dstRoot.path());
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto *manager = w.findChild<OperationsManager *>();
+    QVERIFY(manager);
+    auto *panel = w.findChild<QDockWidget *>(QStringLiteral("operationsPanel"));
+    QVERIFY(panel);
+    auto *tabs = w.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    auto *destination = qobject_cast<FileTab *>(tabs->widget(0));
+    QVERIFY(destination);
+    QSignalSpy finishedSpy(manager, &OperationsManager::batchFinished);
+
+    setCutClipboard(QStringList{first});
+    const int initialGeneration = manager->clipboardGeneration();
+    pasteInto(destination);
+    QVERIFY(finishedSpy.wait(10000));
+    QVERIFY(QFileInfo::exists(dstRoot.filePath(QStringLiteral("a.txt"))));
+    QVERIFY(QApplication::clipboard()->mimeData()->urls().isEmpty());
+
+    // A reescrita própria deixa a marca; um changed observado depois dela não
+    // pode consumir a geração do próximo lote do usuário.
+    const int afterRewrite = manager->clipboardGeneration();
+    QVERIFY(afterRewrite >= initialGeneration);
+    QMetaObject::invokeMethod(QApplication::clipboard(), "changed",
+                              Q_ARG(QClipboard::Mode, QClipboard::Clipboard));
+    QCOMPARE(manager->clipboardGeneration(), afterRewrite);
+
+    setCutClipboard(QStringList{second});
+    QVERIFY(manager->clipboardGeneration() > afterRewrite);
+    pasteInto(destination);
+    QVERIFY(finishedSpy.wait(10000));
+    QCOMPARE(finishedSpy.count(), 2);
+    const auto last = finishedSpy.at(finishedSpy.count() - 1);
+    const auto results = last.at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+    QVERIFY(operationsPanelShowsDone(panel));
+    QCOMPARE(readTestFile(dstRoot.filePath(QStringLiteral("b.txt"))), QByteArray("segundo"));
+    QVERIFY(!QFileInfo::exists(second));
 }
 
 QTEST_MAIN(MainWindowTest)

@@ -8,6 +8,7 @@
 #include <memory>
 #include <vector>
 
+#include "FileOperations.h"
 #include "UiPreferences.h"
 
 class QAbstractItemView;
@@ -59,6 +60,7 @@ public:
     static constexpr int PlaceGroupRole = Qt::UserRole + 2;
 
     void applyUiPreferences(const UiPreferences &prefs);
+    void setOperationsEnabled(bool enabled) { m_operationsEnabled = enabled; }
     QString menuLabel(const QString &label, const QString &shortcut = QString()) const;
     void compactMenuSeparators(QMenu *menu) const;
 
@@ -95,6 +97,7 @@ signals:
     void statusMessage(const QString &text);
     void openInNewTab(const QString &path);
     void customizeRequested();
+    void operationRequested(const FileOps::Request &request);
 
 private:
     QAbstractItemView *currentView() const;
@@ -160,6 +163,7 @@ private:
     QSize m_gridBase;
     bool m_gridSizeLegend = false;
     bool m_gridDateLegend = false;
+    bool m_operationsEnabled = false;
 
     QAction *m_listAct = nullptr;
     QAction *m_iconsAct = nullptr;
