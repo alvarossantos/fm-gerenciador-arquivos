@@ -1,9 +1,11 @@
 #include "FileOperations.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QMutex>
+#include <QMutexLocker>
 #include <QRandomGenerator>
 #include <QSaveFile>
 #include <QThread>
@@ -16,22 +18,41 @@
 
 namespace {
 
+QMutex g_hookMutex;
 std::function<void()> g_afterChunkHook;
 std::function<bool(const QString &, const QString &, int *)> g_publishHook;
 std::function<bool(const QString &)> g_verifySourceHook;
 std::function<bool(const QString &)> g_removeSourceHook;
 std::function<void()> g_conflictPendingHook;
 
+template <typename T>
+T copyHook(T &hook)
+{
+    QMutexLocker locker(&g_hookMutex);
+    return hook;
+}
+
+void callAfterChunkHook()
+{
+    const auto hook = copyHook(g_afterChunkHook);
+    if (hook)
+        hook();
+}
+
 bool publishRename(const QString &from, const QString &to, int *errorCode)
 {
-    if (g_publishHook) {
+    const auto hook = copyHook(g_publishHook);
+    if (hook) {
         int err = 0;
-        const bool handled = g_publishHook(from, to, &err);
-        if (errorCode)
-            *errorCode = err;
-        if (handled)
-            return err == 0;
+        const bool doRealRename = hook(from, to, &err);
+        if (!doRealRename) {
+            if (errorCode)
+                *errorCode = err != 0 ? err : EIO;
+            return false;
+        }
+        // doRealRename == true: perform real renameat2; err from hook is ignored.
     }
+
     const QByteArray src = QFile::encodeName(from);
     const QByteArray dst = QFile::encodeName(to);
     const int rc = ::renameat2(AT_FDCWD, src.constData(), AT_FDCWD, dst.constData(), RENAME_NOREPLACE);
@@ -43,24 +64,37 @@ bool publishRename(const QString &from, const QString &to, int *errorCode)
 
 bool removeSourceFile(const QString &path)
 {
-    if (g_removeSourceHook)
-        return g_removeSourceHook(path);
+    const auto hook = copyHook(g_removeSourceHook);
+    if (hook)
+        return hook(path);
     return QFile::remove(path);
 }
 
-QString makeTempPath(const QString &dir, const QString &baseName)
+QString makeTempPath(const QString &dir, const QString &baseName, QString *error)
 {
-    for (int i = 0; i < 100; ++i) {
+    for (int i = 0; i < 200; ++i) {
         const quint32 rnd = QRandomGenerator::global()->generate();
         const QString name = QStringLiteral(".fm-op-%1-%2-%3")
                                  .arg(quintptr(QThread::currentThreadId()))
                                  .arg(rnd, 8, 16, QLatin1Char('0'))
                                  .arg(baseName);
         const QString path = QDir(dir).filePath(name);
-        if (!QFileInfo::exists(path))
+        const QByteArray encoded = QFile::encodeName(path);
+        const int fd = ::open(encoded.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+            ::close(fd);
+            // Arquivo vazio criado com O_EXCL; QFile::open(WriteOnly|Truncate) o reutiliza com segurança.
             return path;
+        }
+        if (errno != EEXIST) {
+            if (error)
+                *error = QString::fromLocal8Bit(strerror(errno));
+            return {};
+        }
     }
-    return QDir(dir).filePath(QStringLiteral(".fm-op-fallback-") + baseName);
+    if (error)
+        *error = QStringLiteral("Não foi possível criar arquivo temporário");
+    return {};
 }
 
 qint64 fileSizeForProgress(const QString &path)
@@ -70,6 +104,64 @@ qint64 fileSizeForProgress(const QString &path)
         return fi.size();
     return 0;
 }
+
+QByteArray sha256File(const QString &path, QString *error)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = f.errorString();
+        return {};
+    }
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    QByteArray buf;
+    buf.resize(1024 * 1024);
+    while (!f.atEnd()) {
+        const qint64 n = f.read(buf.data(), buf.size());
+        if (n < 0) {
+            if (error)
+                *error = f.errorString();
+            return {};
+        }
+        hash.addData(QByteArrayView(buf.constData(), int(n)));
+    }
+    return hash.result();
+}
+
+bool verifyRegularFileUnchanged(const QString &path, const QByteArray &expectedDigest, QString *detail)
+{
+    const auto hook = copyHook(g_verifySourceHook);
+    if (hook) {
+        if (!hook(path)) {
+            if (detail)
+                *detail = QStringLiteral("Origem alterada durante a cópia");
+            return false;
+        }
+        return true;
+    }
+
+    const QFileInfo fi(path);
+    if (!fi.exists() || !fi.isFile() || fi.isSymLink()) {
+        if (detail)
+            *detail = QStringLiteral("Origem alterada durante a cópia");
+        return false;
+    }
+    QString err;
+    const QByteArray actual = sha256File(path, &err);
+    if (actual.isEmpty() && !err.isEmpty()) {
+        if (detail)
+            *detail = QStringLiteral("Origem alterada durante a cópia: %1").arg(err);
+        return false;
+    }
+    if (actual != expectedDigest) {
+        if (detail)
+            *detail = QStringLiteral("Origem alterada durante a cópia");
+        return false;
+    }
+    return true;
+}
+
+const QString kCollisionMessage = QStringLiteral("Já existe um arquivo com esse nome. Escolha outro nome.");
 
 void registerMetaTypes()
 {
@@ -170,11 +262,18 @@ FileOps::Result BatchWorker::copyFileItem(const QString &source, const QString &
         return r;
     }
 
-    const QString tempPath = makeTempPath(QFileInfo(destination).absolutePath(), srcInfo.fileName());
+    QString tempErr;
+    const QString tempPath = makeTempPath(QFileInfo(destination).absolutePath(), srcInfo.fileName(), &tempErr);
+    if (tempPath.isEmpty()) {
+        r.status = FileOps::Status::Failed;
+        r.detail = tempErr.isEmpty() ? QStringLiteral("Não foi possível criar arquivo temporário") : tempErr;
+        return r;
+    }
     QFile out(tempPath);
-    if (!out.open(QIODevice::WriteOnly)) {
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         r.status = FileOps::Status::Failed;
         r.detail = out.errorString();
+        QFile::remove(tempPath);
         return r;
     }
 
@@ -207,12 +306,17 @@ FileOps::Result BatchWorker::copyFileItem(const QString &source, const QString &
             }
             writtenTotal += w;
         }
-        out.flush();
+        if (!out.flush()) {
+            out.close();
+            QFile::remove(tempPath);
+            r.status = FileOps::Status::Failed;
+            r.detail = out.errorString();
+            return r;
+        }
         doneBytes += n;
         r.bytes += n;
         emitProgress(doneBytes, totalBytes);
-        if (g_afterChunkHook)
-            g_afterChunkHook();
+        callAfterChunkHook();
         if (isCanceled()) {
             canceled = true;
             break;
@@ -221,6 +325,12 @@ FileOps::Result BatchWorker::copyFileItem(const QString &source, const QString &
 
     in.close();
     out.close();
+    if (out.error() != QFileDevice::NoError) {
+        QFile::remove(tempPath);
+        r.status = FileOps::Status::Failed;
+        r.detail = out.errorString();
+        return r;
+    }
 
     if (canceled || isCanceled()) {
         QFile::remove(tempPath);
@@ -229,7 +339,12 @@ FileOps::Result BatchWorker::copyFileItem(const QString &source, const QString &
         return r;
     }
 
-    QFile::setPermissions(tempPath, srcInfo.permissions());
+    if (!QFile::setPermissions(tempPath, srcInfo.permissions())) {
+        QFile::remove(tempPath);
+        r.status = FileOps::Status::Failed;
+        r.detail = QStringLiteral("Não foi possível preservar permissões do arquivo");
+        return r;
+    }
 
     if (isCanceled()) {
         QFile::remove(tempPath);
@@ -240,13 +355,11 @@ FileOps::Result BatchWorker::copyFileItem(const QString &source, const QString &
     int err = 0;
     if (!publishRename(tempPath, destination, &err)) {
         QFile::remove(tempPath);
-        if (err == EEXIST) {
-            r.status = FileOps::Status::Failed;
-            r.detail = QStringLiteral("Destino já existe");
-        } else {
-            r.status = FileOps::Status::Failed;
+        if (err == EEXIST)
+            r.detail = kCollisionMessage;
+        else
             r.detail = QString::fromLocal8Bit(strerror(err));
-        }
+        r.status = FileOps::Status::Failed;
         return r;
     }
 
@@ -285,17 +398,25 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
     }
 
     if (err == EXDEV) {
-        // copy -> publish -> remove
+        QString digestErr;
+        const QByteArray srcDigest = sha256File(source, &digestErr);
+        if (srcDigest.isEmpty() && !digestErr.isEmpty()) {
+            r.status = FileOps::Status::Failed;
+            r.detail = QStringLiteral("Não foi possível verificar origem: %1").arg(digestErr);
+            return r;
+        }
+
         FileOps::Result copyRes = copyFileItem(source, destination, doneBytes, totalBytes);
         if (copyRes.status != FileOps::Status::Done) {
-            // copyFileItem already set status/detail; for move, propagate
             copyRes.source = source;
             copyRes.destination = destination;
             return copyRes;
         }
-        if (g_verifySourceHook && !g_verifySourceHook(source)) {
+
+        QString verifyDetail;
+        if (!verifyRegularFileUnchanged(source, srcDigest, &verifyDetail)) {
             copyRes.status = FileOps::Status::PublishedSourceChanged;
-            copyRes.detail = QStringLiteral("Origem alterada durante a cópia");
+            copyRes.detail = verifyDetail.isEmpty() ? QStringLiteral("Origem alterada durante a cópia") : verifyDetail;
             return copyRes;
         }
         if (!removeSourceFile(source)) {
@@ -309,7 +430,7 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
 
     if (err == EEXIST) {
         r.status = FileOps::Status::Failed;
-        r.detail = QStringLiteral("Destino já existe");
+        r.detail = kCollisionMessage;
     } else {
         r.status = FileOps::Status::Failed;
         r.detail = QString::fromLocal8Bit(strerror(err));
@@ -351,25 +472,30 @@ void answerConflict(const std::shared_ptr<BatchState> &state, ConflictChoice cho
 
 void setAfterChunkHookForTests(std::function<void()> hook)
 {
+    QMutexLocker locker(&g_hookMutex);
     g_afterChunkHook = std::move(hook);
 }
 
 void setPublishHookForTests(std::function<bool(const QString &, const QString &, int *)> hook)
 {
+    QMutexLocker locker(&g_hookMutex);
     g_publishHook = std::move(hook);
 }
 
 void setVerifySourceHookForTests(std::function<bool(const QString &)> hook)
 {
+    QMutexLocker locker(&g_hookMutex);
     g_verifySourceHook = std::move(hook);
 }
 
 void setRemoveSourceHookForTests(std::function<bool(const QString &)> hook)
 {
+    QMutexLocker locker(&g_hookMutex);
     g_removeSourceHook = std::move(hook);
 }
 
 void setConflictPendingHookForTests(std::function<void()> hook)
 {
+    QMutexLocker locker(&g_hookMutex);
     g_conflictPendingHook = std::move(hook);
 }

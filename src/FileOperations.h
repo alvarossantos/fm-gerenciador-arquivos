@@ -104,6 +104,9 @@ void requestCancel(const std::shared_ptr<BatchState> &state);
 void answerConflict(const std::shared_ptr<BatchState> &state, ConflictChoice choice, bool applyToRest);
 } // namespace FileOps
 
+// Hooks de teste (globais). Protegidos por mutex interno; instale antes de iniciar o worker.
+// Publish hook: retorna false para simular falha e preencher *errorCode com errno;
+// retorna true para executar o renameat2 real (o valor em *errorCode é ignorado).
 void setAfterChunkHookForTests(std::function<void()> hook);
 void setPublishHookForTests(std::function<bool(const QString &, const QString &, int *)> hook);
 void setVerifySourceHookForTests(std::function<bool(const QString &)> hook);

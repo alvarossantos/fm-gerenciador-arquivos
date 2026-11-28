@@ -50,7 +50,7 @@ struct WorkerRun {
     }
 };
 
-std::unique_ptr<WorkerRun> startWorker(quint64 id, const FileOps::Request &request)
+std::unique_ptr<WorkerRun> prepareWorker(quint64 id, const FileOps::Request &request)
 {
     auto run = std::make_unique<WorkerRun>();
     run->state = std::make_shared<BatchState>();
@@ -59,8 +59,12 @@ std::unique_ptr<WorkerRun> startWorker(quint64 id, const FileOps::Request &reque
     QObject::connect(&run->thread, &QThread::started, run->worker, &BatchWorker::run);
     QObject::connect(run->worker, &BatchWorker::finished, &run->thread, &QThread::quit);
     QObject::connect(&run->thread, &QThread::finished, run->worker, &QObject::deleteLater);
-    run->thread.start();
     return run;
+}
+
+void startWorker(WorkerRun &run)
+{
+    run.thread.start();
 }
 
 } // namespace
@@ -74,6 +78,7 @@ private slots:
     void cancelBetweenChunksRemovesTempAndKeepsSource();
     void exdevInjectedPublishesBeforeRemovingSource();
     void progressReportsKnownBytesForFiles();
+    void publishHookFalseWithEexistReportsCollision();
 };
 
 void OperationsTest::copyPublishesOnlyAfterFullChunkedCopy()
@@ -106,7 +111,7 @@ void OperationsTest::copyPublishesOnlyAfterFullChunkedCopy()
     bool publishCalled = false;
     setPublishHookForTests([&publishCalled](const QString &, const QString &, int *) {
         publishCalled = true;
-        return false; // use real rename
+        return true; // execute real renameat2
     });
     const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
 
@@ -115,8 +120,9 @@ void OperationsTest::copyPublishesOnlyAfterFullChunkedCopy()
     req.destinationDir = dstDir.path();
     req.sources = QStringList{src};
 
-    auto run = startWorker(1, req);
+    auto run = prepareWorker(1, req);
     QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
     QVERIFY(finishedSpy.wait(10000));
     run->thread.quit();
     run->thread.wait(5000);
@@ -154,13 +160,13 @@ void OperationsTest::cancelBetweenChunksRemovesTempAndKeepsSource()
     req.destinationDir = dstDir.path();
     req.sources = QStringList{src};
 
-    auto run = startWorker(2, req);
+    auto run = prepareWorker(2, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
     setAfterChunkHookForTests([state = run->state] {
         FileOps::requestCancel(state);
     });
     const auto resetChunk = qScopeGuard([] { setAfterChunkHookForTests({}); });
-
-    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
     QVERIFY(finishedSpy.wait(10000));
     run->thread.quit();
     run->thread.wait(5000);
@@ -197,9 +203,9 @@ void OperationsTest::exdevInjectedPublishesBeforeRemovingSource()
         if (publishCalls == 1) {
             if (errorCode)
                 *errorCode = EXDEV;
-            return true; // simulate failure with injected errno
+            return false; // simulate failure with injected errno
         }
-        return false; // real publish
+        return true; // execute real publish
     });
     const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
 
@@ -214,8 +220,9 @@ void OperationsTest::exdevInjectedPublishesBeforeRemovingSource()
     req.destinationDir = dstDir.path();
     req.sources = QStringList{src};
 
-    auto run = startWorker(3, req);
+    auto run = prepareWorker(3, req);
     QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
     QVERIFY(finishedSpy.wait(10000));
     run->thread.quit();
     run->thread.wait(5000);
@@ -262,9 +269,10 @@ void OperationsTest::progressReportsKnownBytesForFiles()
     req.destinationDir = dstDir.path();
     req.sources = QStringList{src};
 
-    auto run = startWorker(4, req);
+    auto run = prepareWorker(4, req);
     QSignalSpy progressSpy(run->worker, &BatchWorker::progress);
     QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
     QVERIFY(finishedSpy.wait(10000));
     run->thread.quit();
     run->thread.wait(5000);
@@ -278,6 +286,49 @@ void OperationsTest::progressReportsKnownBytesForFiles()
     const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
     QCOMPARE(results.size(), 1);
     QCOMPARE(results.at(0).status, FileOps::Status::Done);
+}
+
+void OperationsTest::publishHookFalseWithEexistReportsCollision()
+{
+    QTemporaryDir srcDir;
+    QTemporaryDir dstDir;
+    QVERIFY(srcDir.isValid());
+    QVERIFY(dstDir.isValid());
+
+    const QString src = srcDir.filePath(QStringLiteral("colide.txt"));
+    const QByteArray payload("origem");
+    {
+        QFile f(src);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(payload), qint64(payload.size()));
+    }
+
+    setPublishHookForTests([](const QString &, const QString &, int *errorCode) {
+        if (errorCode)
+            *errorCode = EEXIST;
+        return false; // simulate collision failure
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = dstDir.path();
+    req.sources = QStringList{src};
+
+    auto run = prepareWorker(5, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QCOMPARE(finishedSpy.count(), 1);
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QCOMPARE(results.at(0).detail, QStringLiteral("Já existe um arquivo com esse nome. Escolha outro nome."));
+    QVERIFY(!QFileInfo::exists(dstDir.filePath(QStringLiteral("colide.txt"))));
+    QVERIFY(!hasLeftoverTemp(dstDir.path()));
 }
 
 QTEST_MAIN(OperationsTest)
