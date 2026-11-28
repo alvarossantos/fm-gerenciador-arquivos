@@ -28,7 +28,7 @@ filesystem. Esse caminho é exercitado por oito testes:
 | `clipboardClaimsSkipSecondMoveBatch` / `batchFinishedSlotCanRestartSameSource` | um lote publica/remove; o outro é pulado ou reiniciado sem dono espúrio da área de transferência |
 
 As asserções incluem bytes, inventário de `.fm-op-*` e, quando aplicável, a
-ordem dos hooks de publicação/remoção. Nenhum `QSKIP` existe na suíte.
+ordem dos hooks de publicação/remoção. Nenhum `QSKIP` foi introduzido nesta task; o teste opt-in encerra verde sem `QSKIP`.
 
 A ida e volta real é opt-in em
 `realCrossFilesystemRoundTripWhenOptedIn()`: exige `FM_CROSS_FS_TEST=1`, origem
