@@ -98,11 +98,18 @@ corrigida na Issue #7.
   cada lote recebe um id, um worker `QObject` em `QThread` própria e um bloco de
   estado compartilhado. A `MainWindow` destrói os workers no fechamento da
   janela, não no fechamento de aba.
+- Fechamento da `MainWindow`: cancelar todos os lotes (inclusive os aguardando
+  decisão, acordando a `QWaitCondition`) e esperar até 2 s pelas threads. Com
+  término confirmado, limpar os temporários; se alguma thread não parar,
+  preservar o temporário e avisar o caminho — mesma política da Issue #7.
+  Decisão do autor do spec, derivada do padrão já entregue no projeto.
 - Painel: `QDockWidget` na área inferior, com ação de exibição no menu
   `Visualização`; aparece ao iniciar o primeiro lote. Cada linha mostra
   operação, destino capturado, `itens concluídos/total`, bytes quando houver
   total, resultado por item, pergunta de conflito inline e botão de cancelar o
-  lote.
+  lote. “Navegável” aqui significa que a interface continua responsiva e a
+  troca de aba/pasta funciona com conflito pendente; o painel não oferece
+  ações de navegação até o destino.
 - Estado do lote sob `QMutex`: `cancelRequested`, `decision`, `decisionReady`,
   `applyToRest`, contador de geração da pergunta. Worker espera em loop com
   `QWaitCondition::wait(&mutex)` enquanto não há decisão nem cancelamento; ao
@@ -141,13 +148,20 @@ corrigida na Issue #7.
   e a publicação (`EEXIST`), escolher o próximo nome livre e repetir a
   publicação, sem sobrescrever. Limite de 100 tentativas, após o qual o item
   falha com mensagem explícita (decisão do autor do spec, para não loop
-  infinito). O nome efetivo vai no resumo.
+  infinito). O nome efetivo vai no resumo. Na movimentação na mesma unidade,
+  `Manter ambos` renomeia a origem diretamente para o nome livre com a mesma
+  chamada atômica, repetindo em `EEXIST`: sem temporário, sem cópia e sem
+  remoção separada. Decisão do autor do spec, coerente com a regra de mover
+  direto na mesma unidade.
 - `Aplicar aos próximos conflitos deste lote` é uma opção de escopo de lote,
   ligada à decisão tomada; zera no fim do lote e nunca altera lotes futuros.
 - Cópia de arquivo em blocos de 1 MiB, verificando cancelamento entre blocos e
-  outra vez imediatamente antes da publicação. Preservar permissões e
-  timestamps como `QFile::copy()`. Pasta é copiada por completo para um
-  diretório temporário e só então publicada com o nome final.
+  outra vez imediatamente antes da publicação. `QFile::copy()` no Qt 6.12
+  preserva só permissões: aqui preservar `QFile::permissions()` no temporário
+  (falha de permissão falha o item) e `mtime` por melhor esforço (falha é
+  registrada no resumo, sem invalidar o conteúdo). Não preservar `atime` nem
+  timestamps de diretórios. Decisão do autor do spec. Pasta é copiada por
+  completo para um diretório temporário e só então publicada com o nome final.
 - `EINVAL`, `ENOSYS`, `EOPNOTSUPP` ou outro erro de `renameat2`: falha clara,
   destino preservado, sem fallback permissivo. `EEXIST` fora do nome escolhido
   volta para a política de conflito do item.
@@ -176,6 +190,12 @@ corrigida na Issue #7.
   recorte, reconstruí-lo sem os urls dos itens movidos com sucesso; urls de
   pulados, falhos, cancelados e sem efeito permanecem. Se o conteúdo mudou
   (outro recorte ou cópia feita depois), não tocar na área de transferência.
+- “Exatamente esse recorte” é igualdade de urls e marcadores, não identidade do
+  objeto `QMimeData`: outra instância com o mesmo recorte continua sendo o
+  mesmo lote; uma recópia idêntica feita durante o lote é indistinguível e é
+  tratada como o mesmo recorte (decisão do autor do spec, registrada como
+  limitação). Conteúdo diferente — inclusive uma cópia feita depois — não é
+  alterado.
 
 ## Verificação
 
@@ -201,7 +221,10 @@ corrigida na Issue #7.
      deixando origem e destino em conflito intactos.
   6. **Movimento entre unidades:** origem removida só após a publicação; falha
      de remoção depois da publicação mantém a cópia completa no destino e
-     informa a mensagem exata; pasta com remoção parcial sinalizada no resumo.
+     informa a mensagem exata; pasta com remoção parcial sinalizada no resumo. Automatizado com origem em `QTemporaryDir` e destino em
+`/dev/shm` quando `QStorageInfo` confirmar dispositivos diferentes; sem segundo
+filesystem disponível o teste chama `QFAIL`, nunca `QSKIP`. Decisão do autor do
+spec: o cenário está no aceite e não pode depender de desktop.
   7. **Links e limites:** link copiado como link, pasta para dentro de si
      recusada inclusive por destino via link, mesmo caminho sem efeito.
   8. **Área de transferência:** só itens movidos com sucesso saem do recorte;
