@@ -38,6 +38,10 @@ OperationsManager::OperationsManager(QObject *parent)
     m_shutdownTimer->setSingleShot(true);
     connect(m_shutdownTimer, &QTimer::timeout, this,
             [this] { emit shutdownStatus(QStringLiteral("encerrando operações...")); });
+
+    m_cleanupTimer = new QTimer(this);
+    m_cleanupTimer->setInterval(10);
+    connect(m_cleanupTimer, &QTimer::timeout, this, &OperationsManager::finishPendingBatches);
 }
 
 OperationsManager::~OperationsManager()
@@ -48,16 +52,31 @@ OperationsManager::~OperationsManager()
         if (it != m_batches.end())
             FileOps::requestCancel(it->state);
     }
-    for (quint64 id : ids)
-        cleanupBatch(id);
+
+    // Sem loop de eventos na destruição: espera verificada e indefinida pelo fim real
+    // de cada thread antes de liberar worker, thread e estado do lote.
+    m_cleanupTimer->stop();
+    for (auto it = m_batches.cbegin(); it != m_batches.cend(); ++it)
+        destroyBatch(it.value());
+    m_batches.clear();
+    for (auto it = m_pendingCleanup.cbegin(); it != m_pendingCleanup.cend(); ++it)
+        destroyBatch(it.value());
+    m_pendingCleanup.clear();
+
     delete m_panel;
     m_panel = nullptr;
 }
 
 quint64 OperationsManager::start(const FileOps::Request &request)
 {
+    if (m_shuttingDown) {
+        emit shutdownStatus(QStringLiteral("encerrando operações; novos lotes não são aceitos"));
+        return 0; // nenhum lote novo durante o encerramento
+    }
+
     const quint64 id = m_nextId++;
     Batch batch;
+    batch.id = id;
     batch.request = request;
     batch.state = std::make_shared<BatchState>();
     batch.clipboardGenerationAtStart = m_clipboardGeneration;
@@ -170,7 +189,11 @@ void OperationsManager::onWorkerFinished(quint64 id, QVector<FileOps::Result> re
     auto it = m_batches.find(id);
     if (it == m_batches.end())
         return;
-    const Batch batch = it.value(); // o mapa pode mudar durante cleanupBatch
+    // Destaca o lote e libera as origens ANTES de avisar: um slot de batchFinished
+    // pode iniciar outro lote com a mesma origem sem receber um Skipped espúrio.
+    const Batch batch = detachBatch(id);
+    if (batch.worker)
+        batch.worker->disconnect();
     mergeClaimedResults(batch, results);
     for (const FileOps::Result &result : results) {
         if (result.status == FileOps::Status::Skipped && result.detail == kClaimedDetail)
@@ -178,7 +201,7 @@ void OperationsManager::onWorkerFinished(quint64 id, QVector<FileOps::Result> re
     }
     emit batchFinished(id, results);
     rewriteClipboard(id, batch, results);
-    cleanupBatch(id);
+    scheduleCleanup(batch);
 
     if (m_shuttingDown && m_batches.isEmpty()) {
         m_shutdownTimer->stop();
@@ -302,15 +325,19 @@ void OperationsManager::rewriteClipboard(quint64 id, const Batch &batch,
     QApplication::clipboard()->setMimeData(mime);
 }
 
-void OperationsManager::cleanupBatch(quint64 id)
+OperationsManager::Batch OperationsManager::detachBatch(quint64 id)
 {
     auto it = m_batches.find(id);
     if (it == m_batches.end())
-        return;
+        return {};
     const Batch batch = it.value();
     m_batches.erase(it);
+    releaseClaims();
+    return batch;
+}
 
-    // Libera as origens que não são mais reivindicadas por nenhum lote ativo.
+void OperationsManager::releaseClaims()
+{
     QSet<QString> stillClaimed;
     for (auto active = m_batches.cbegin(); active != m_batches.cend(); ++active) {
         if (active->request.kind != FileOps::Kind::Move)
@@ -321,12 +348,42 @@ void OperationsManager::cleanupBatch(quint64 id)
         }
     }
     m_claimedSources = stillClaimed;
+}
 
+void OperationsManager::scheduleCleanup(const Batch &batch)
+{
+    if (!batch.thread || batch.thread->wait(0)) {
+        destroyBatch(batch); // thread já terminou: não há por que adiar
+        return;
+    }
+    m_pendingCleanup.insert(batch.id, batch);
+    batch.thread->quit();
+    if (!m_cleanupTimer->isActive())
+        m_cleanupTimer->start();
+}
+
+void OperationsManager::finishPendingBatches()
+{
+    for (auto it = m_pendingCleanup.begin(); it != m_pendingCleanup.end();) {
+        const Batch batch = it.value();
+        if (!batch.thread || !batch.thread->wait(0)) {
+            ++it;
+            continue;
+        }
+        it = m_pendingCleanup.erase(it);
+        destroyBatch(batch); // wait(0) confirmou o término real da thread
+    }
+    if (m_pendingCleanup.isEmpty())
+        m_cleanupTimer->stop();
+}
+
+void OperationsManager::destroyBatch(const Batch &batch)
+{
     if (batch.worker)
         batch.worker->disconnect();
     if (batch.thread) {
         batch.thread->quit();
-        batch.thread->wait(5000);
+        batch.thread->wait(); // espera indefinida: worker/estado nunca são destruídos antes do fim
     }
     delete batch.worker;
     if (batch.thread) {

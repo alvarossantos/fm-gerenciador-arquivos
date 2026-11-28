@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMimeData>
+#include <QPointer>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -191,6 +192,9 @@ private slots:
     void panelAnswerSkipAndPanelCancelWakeWorker();
     void panelAllowsOneAnswerPerConflictQuestion();
     void clipboardClaimsSkipSecondMoveBatch();
+    void cleanupWaitsForThreadTerminationBeforeDestroyingWorker();
+    void batchFinishedSlotCanRestartSameSource();
+    void startDuringShutdownIsRejected();
 };
 
 void OperationsTest::copyPublishesOnlyAfterFullChunkedCopy()
@@ -1984,6 +1988,187 @@ void OperationsTest::clipboardClaimsSkipSecondMoveBatch()
     QCOMPARE(removeCalls.load(), 1);  // somente o primeiro lote removeu
     QVERIFY(!hasLeftoverTemp(firstDst.path()));
     QVERIFY(!hasLeftoverTemp(secondDst.path()));
+    QVERIFY(!manager.hasActiveBatches());
+}
+
+void OperationsTest::cleanupWaitsForThreadTerminationBeforeDestroyingWorker()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+    const QString src = srcRoot.filePath(QStringLiteral("blocked-termination.bin"));
+    QVERIFY(writePayload(src, QByteArray(2 * 1024 * 1024, 't')));
+
+    OperationsManager manager;
+    QSignalSpy finishedSpy(&manager, &OperationsManager::batchFinished);
+    FileOps::Request request;
+    request.kind = FileOps::Kind::Copy;
+    request.destinationDir = dstRoot.path();
+    request.sources = QStringList{src};
+    manager.start(request);
+
+    auto *thread = manager.findChild<QThread *>();
+    QVERIFY(thread != nullptr);
+    QPointer<QThread> threadAlive(thread);
+
+    std::atomic<bool> terminationReached{false};
+    std::atomic<bool> releaseTermination{false};
+    QObject context;
+    // Bloqueia a thread dentro de QThread::finished: ela ainda não terminou quando
+    // o gerente recebe o sinal de conclusão do worker.
+    connect(thread, &QThread::finished, &context,
+            [&terminationReached, &releaseTermination] {
+                terminationReached.store(true);
+                while (!releaseTermination.load())
+                    QThread::msleep(1);
+            },
+            Qt::DirectConnection);
+    const auto releaseAll = qScopeGuard([&] { releaseTermination.store(true); });
+
+    QVERIFY(finishedSpy.wait(10000));
+    QTRY_VERIFY_WITH_TIMEOUT(terminationReached.load(), 3000);
+    QVERIFY(!threadAlive.isNull()); // nenhum objeto é destruído antes do término real
+    releaseTermination.store(true);
+    QTRY_VERIFY_WITH_TIMEOUT(threadAlive.isNull(), 5000);
+    QVERIFY(!manager.hasActiveBatches());
+}
+
+void OperationsTest::batchFinishedSlotCanRestartSameSource()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir firstDst;
+    QTemporaryDir secondDst;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(firstDst.isValid());
+    QVERIFY(secondDst.isValid());
+    const QString src = srcRoot.filePath(QStringLiteral("reclaim.bin"));
+    const QByteArray payload("origem-preservada");
+    QVERIFY(writePayload(src, payload));
+
+    // A origem permanece disponível: a primeira movimentação usa o caminho EXDEV
+    // (cópia + publicação) e a remoção é simulada como falha.
+    std::atomic<int> publishCalls{0};
+    setPublishHookForTests([&publishCalls](const QString &, const QString &, int *errorCode) {
+        if (publishCalls.fetch_add(1) == 0) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+    setRemoveSourceHookForTests([](const QString &) { return false; });
+    const auto resetRemove = qScopeGuard([] { setRemoveSourceHookForTests({}); });
+
+    OperationsManager manager;
+    FileOps::Request request;
+    request.kind = FileOps::Kind::Move;
+    request.destinationDir = firstDst.path();
+    request.sources = QStringList{src};
+
+    quint64 firstId = 0;
+    quint64 restartedId = 0;
+    bool slotSawActiveBatch = true;
+    QSignalSpy finishedSpy(&manager, &OperationsManager::batchFinished);
+    connect(&manager, &OperationsManager::batchFinished, this,
+            [&](quint64 id, const QVector<FileOps::Result> &) {
+                if (id != firstId || restartedId != 0)
+                    return;
+                slotSawActiveBatch = manager.hasActiveBatches();
+                FileOps::Request again = request;
+                again.destinationDir = secondDst.path();
+                restartedId = manager.start(again);
+            });
+
+    firstId = manager.start(request);
+    QVERIFY(finishedSpy.wait(10000));
+    QVERIFY(restartedId > firstId);
+    QVERIFY(!slotSawActiveBatch); // o lote já foi destacado antes do sinal
+
+    bool firstFinished = false;
+    const auto firstResults = resultsForBatch(finishedSpy, firstId, &firstFinished);
+    QVERIFY(firstFinished);
+    QCOMPARE(firstResults.size(), 1);
+    QCOMPARE(firstResults.at(0).status, FileOps::Status::Done);
+
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() >= 2, 10000);
+    bool secondFinished = false;
+    const auto secondResults = resultsForBatch(finishedSpy, restartedId, &secondFinished);
+    QVERIFY(secondFinished);
+    QCOMPARE(secondResults.size(), 1);
+    QCOMPARE(secondResults.at(0).status, FileOps::Status::Done);
+    QCOMPARE(secondResults.at(0).detail, QString()); // não é Skipped por claim alheio
+    QCOMPARE(fileContents(secondDst.filePath(QStringLiteral("reclaim.bin"))), payload);
+    QVERIFY(!manager.hasActiveBatches());
+}
+
+void OperationsTest::startDuringShutdownIsRejected()
+{
+    {
+        QTemporaryDir srcRoot;
+        QVERIFY(srcRoot.isValid());
+        const QString src = srcRoot.filePath(QStringLiteral("idle.txt"));
+        QVERIFY(writePayload(src, QByteArray("dados")));
+
+        OperationsManager manager;
+        QSignalSpy shutdownSpy(&manager, &OperationsManager::shutdownFinished);
+        manager.requestShutdown();
+        QCOMPARE(shutdownSpy.count(), 1);
+
+        FileOps::Request request;
+        request.kind = FileOps::Kind::Copy;
+        request.destinationDir = srcRoot.path();
+        request.sources = QStringList{src};
+        QCOMPARE(manager.start(request), quint64(0));
+        QVERIFY(!manager.hasActiveBatches());
+        QCOMPARE(shutdownSpy.count(), 1);
+    }
+
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+    const QString src = srcRoot.filePath(QStringLiteral("waiting.txt"));
+    QVERIFY(writePayload(src, QByteArray("origem")));
+    QVERIFY(writePayload(dstRoot.filePath(QStringLiteral("waiting.txt")), QByteArray("destino")));
+
+    std::atomic<bool> conflictReached{false};
+    std::atomic<bool> releaseConflict{false};
+    setConflictPendingHookForTests([&] {
+        conflictReached.store(true);
+        while (!releaseConflict.load())
+            QThread::msleep(1);
+    });
+    const auto resetHook = qScopeGuard([] { setConflictPendingHookForTests({}); });
+    const auto releaseAll = qScopeGuard([&] { releaseConflict.store(true); });
+
+    OperationsManager manager;
+    manager.setShutdownGraceMsForTests(20);
+    QSignalSpy finishedSpy(&manager, &OperationsManager::batchFinished);
+    QSignalSpy shutdownSpy(&manager, &OperationsManager::shutdownFinished);
+
+    FileOps::Request request;
+    request.kind = FileOps::Kind::Copy;
+    request.destinationDir = dstRoot.path();
+    request.sources = QStringList{src};
+    const quint64 id = manager.start(request);
+    QTRY_VERIFY_WITH_TIMEOUT(conflictReached.load(), 3000);
+
+    manager.requestShutdown();
+    FileOps::Request rejected = request;
+    rejected.sources = QStringList{srcRoot.filePath(QStringLiteral("rejeitado.txt"))};
+    QCOMPARE(manager.start(rejected), quint64(0));
+    QCOMPARE(shutdownSpy.count(), 0);
+
+    releaseConflict.store(true);
+    QVERIFY(finishedSpy.wait(10000));
+    bool finished = false;
+    const auto results = resultsForBatch(finishedSpy, id, &finished);
+    QVERIFY(finished);
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Canceled);
+    QCOMPARE(shutdownSpy.count(), 1);
     QVERIFY(!manager.hasActiveBatches());
 }
 
