@@ -173,7 +173,8 @@ void OperationsManager::requestShutdown()
     for (auto it = m_batches.cbegin(); it != m_batches.cend(); ++it)
         FileOps::requestCancel(it->state);
     if (m_batches.isEmpty()) {
-        emit shutdownFinished();
+        if (markShutdownFinished())
+            emit shutdownFinished();
         return;
     }
     m_shutdownTimer->start(m_shutdownGraceMs);
@@ -205,8 +206,18 @@ void OperationsManager::onWorkerFinished(quint64 id, QVector<FileOps::Result> re
 
     if (m_shuttingDown && m_batches.isEmpty()) {
         m_shutdownTimer->stop();
-        emit shutdownFinished();
+        if (markShutdownFinished())
+            emit shutdownFinished();
     }
+}
+
+bool OperationsManager::markShutdownFinished()
+{
+    QMutexLocker locker(&m_shutdownMutex);
+    if (m_shutdownFinishedEmitted)
+        return false;
+    m_shutdownFinishedEmitted = true;
+    return true;
 }
 
 void OperationsManager::onClipboardChanged(int mode)

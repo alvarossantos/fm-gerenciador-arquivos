@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QMutex>
 #include <QObject>
 #include <QPointer>
 #include <QSet>
@@ -71,6 +72,7 @@ private:
     void scheduleCleanup(const Batch &batch);
     void finishPendingBatches();
     static void destroyBatch(const Batch &batch);
+    bool markShutdownFinished();
 
     OperationsPanel *m_panel = nullptr;
     QHash<quint64, Batch> m_batches;
@@ -80,6 +82,8 @@ private:
     int m_clipboardGeneration = 0;
     int m_shutdownGraceMs = 2000;
     bool m_shuttingDown = false;
+    QMutex m_shutdownMutex;
+    bool m_shutdownFinishedEmitted = false;
     QTimer *m_shutdownTimer = nullptr;
     QTimer *m_cleanupTimer = nullptr;
 };

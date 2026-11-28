@@ -195,6 +195,7 @@ private slots:
     void cleanupWaitsForThreadTerminationBeforeDestroyingWorker();
     void batchFinishedSlotCanRestartSameSource();
     void startDuringShutdownIsRejected();
+    void shutdownFinishedEmittedOnceWhenRequestedFromBatchFinished();
 };
 
 void OperationsTest::copyPublishesOnlyAfterFullChunkedCopy()
@@ -2169,6 +2170,37 @@ void OperationsTest::startDuringShutdownIsRejected()
     QCOMPARE(results.size(), 1);
     QCOMPARE(results.at(0).status, FileOps::Status::Canceled);
     QCOMPARE(shutdownSpy.count(), 1);
+    QVERIFY(!manager.hasActiveBatches());
+}
+
+void OperationsTest::shutdownFinishedEmittedOnceWhenRequestedFromBatchFinished()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+    const QString src = srcRoot.filePath(QStringLiteral("shutdown-on-finish.txt"));
+    QVERIFY(writePayload(src, QByteArray("conteudo")));
+
+    OperationsManager manager;
+    QSignalSpy finishedSpy(&manager, &OperationsManager::batchFinished);
+    QSignalSpy shutdownSpy(&manager, &OperationsManager::shutdownFinished);
+    connect(&manager, &OperationsManager::batchFinished, this,
+            [&](quint64, const QVector<FileOps::Result> &) { manager.requestShutdown(); });
+
+    FileOps::Request request;
+    request.kind = FileOps::Kind::Copy;
+    request.destinationDir = dstRoot.path();
+    request.sources = QStringList{src};
+    const quint64 id = manager.start(request);
+
+    QVERIFY(finishedSpy.wait(10000));
+    bool finished = false;
+    const auto results = resultsForBatch(finishedSpy, id, &finished);
+    QVERIFY(finished);
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+    QCOMPARE(shutdownSpy.count(), 1); // requestShutdown() e onWorkerFinished() não duplicam
     QVERIFY(!manager.hasActiveBatches());
 }
 
