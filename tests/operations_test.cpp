@@ -1,10 +1,15 @@
 #include <QtTest>
 
+#include <QAbstractButton>
+#include <QApplication>
 #include <QByteArray>
+#include <QClipboard>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDockWidget>
 #include <QFile>
 #include <QFileInfo>
+#include <QMimeData>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -23,6 +28,8 @@
 #include <unistd.h>
 
 #include "FileOperations.h"
+#include "OperationsManager.h"
+#include "OperationsPanel.h"
 
 namespace {
 
@@ -88,6 +95,21 @@ bool hasLeftoverTemp(const QString &dirPath)
             return true;
     }
     return false;
+}
+
+QVector<FileOps::Result> resultsForBatch(const QSignalSpy &spy, quint64 id, bool *found = nullptr)
+{
+    for (int i = 0; i < spy.count(); ++i) {
+        const QList<QVariant> args = spy.at(i);
+        if (args.size() >= 2 && args.at(0).value<quint64>() == id) {
+            if (found)
+                *found = true;
+            return args.at(1).value<QVector<FileOps::Result>>();
+        }
+    }
+    if (found)
+        *found = false;
+    return {};
 }
 
 struct WorkerRun {
@@ -165,6 +187,10 @@ private slots:
     void keepBothSameFilesystemRenamesDirectlyWithoutTemp();
     void applyToRestIsScopedToOneBatch();
     void staleConflictAnswerIsNotAppliedToNextQuestion();
+    void twoBatchesOneWaitingConflictOtherCompletes();
+    void panelAnswerSkipAndPanelCancelWakeWorker();
+    void panelAllowsOneAnswerPerConflictQuestion();
+    void clipboardClaimsSkipSecondMoveBatch();
 };
 
 void OperationsTest::copyPublishesOnlyAfterFullChunkedCopy()
@@ -1600,6 +1626,365 @@ void OperationsTest::staleConflictAnswerIsNotAppliedToNextQuestion()
     QCOMPARE(fileContents(destA), preexisting);
     QCOMPARE(fileContents(destB), preexisting);
     QVERIFY(!hasLeftoverTemp(dstDir.path()));
+}
+
+void OperationsTest::twoBatchesOneWaitingConflictOtherCompletes()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcConflict = srcRoot.filePath(QStringLiteral("conflict.bin"));
+    const QString srcDone = srcRoot.filePath(QStringLiteral("empty.bin"));
+    const QString srcBlocked = srcRoot.filePath(QStringLiteral("blocked.bin"));
+    QVERIFY(writePayload(srcConflict, QByteArray("origem")));
+    QFile empty(srcDone);
+    QVERIFY(empty.open(QIODevice::WriteOnly));
+    empty.close();
+    QByteArray bigPayload(2 * 1024 * 1024, 'b');
+    QVERIFY(writePayload(srcBlocked, bigPayload));
+
+    const QString dstConflict = dstRoot.filePath(QStringLiteral("conflict.bin"));
+    QVERIFY(writePayload(dstConflict, QByteArray("destino")));
+
+    std::atomic<bool> conflictReached{false};
+    std::atomic<bool> chunkReached{false};
+    std::atomic<bool> releaseChunk{false};
+    setConflictPendingHookForTests([&conflictReached] { conflictReached.store(true); });
+    setAfterChunkHookForTests([&] {
+        if (chunkReached.exchange(true)) {
+            while (!releaseChunk.load())
+                QThread::msleep(1);
+        }
+    });
+    const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
+    const auto resetChunk = qScopeGuard([] { setAfterChunkHookForTests({}); });
+    const auto releaseAll = qScopeGuard([&] { releaseChunk.store(true); });
+
+    OperationsManager manager;
+    auto *panel = qobject_cast<QDockWidget *>(manager.panelWidget());
+    QVERIFY(panel != nullptr);
+    QCOMPARE(panel->objectName(), QStringLiteral("operationsPanel"));
+
+    FileOps::Request first;
+    first.kind = FileOps::Kind::Copy;
+    first.destinationDir = dstRoot.path();
+    first.sources = QStringList{srcConflict};
+    FileOps::Request second = first;
+    second.sources = QStringList{srcDone};
+    FileOps::Request third = first;
+    third.sources = QStringList{srcBlocked};
+
+    QSignalSpy finishedSpy(&manager, &OperationsManager::batchFinished);
+    const quint64 id1 = manager.start(first);
+    const quint64 id2 = manager.start(second);
+    const quint64 id3 = manager.start(third);
+    QCOMPARE(id1, quint64(1));
+    QCOMPARE(id2, quint64(2));
+    QCOMPARE(id3, quint64(3));
+
+    QTRY_VERIFY_WITH_TIMEOUT(conflictReached.load(), 3000);
+    QCOMPARE(finishedSpy.count(), 0); // o conflito pendente não bloqueia os outros lotes
+    QVERIFY(finishedSpy.wait(10000));
+    bool secondFinished = false;
+    const auto secondResults = resultsForBatch(finishedSpy, id2, &secondFinished);
+    QVERIFY(secondFinished);
+    QCOMPARE(secondResults.size(), 1);
+    QCOMPARE(secondResults.at(0).status, FileOps::Status::Done);
+    QCOMPARE(finishedSpy.count(), 1); // nenhuma resposta foi dada ao lote 1
+
+    QTRY_VERIFY_WITH_TIMEOUT(chunkReached.load(), 3000);
+    auto *skip = panel->findChild<QAbstractButton *>(QStringLiteral("conflictSkip-1"));
+    QVERIFY(skip != nullptr);
+    skip->click();
+    QVERIFY(!skip->isEnabled());
+    QVERIFY(finishedSpy.wait(10000));
+    bool firstFinished = false;
+    const auto firstResults = resultsForBatch(finishedSpy, id1, &firstFinished);
+    QVERIFY(firstFinished);
+    QCOMPARE(firstResults.size(), 1);
+    QCOMPARE(firstResults.at(0).status, FileOps::Status::Skipped);
+    QCOMPARE(fileContents(dstConflict), QByteArray("destino"));
+    QCOMPARE(fileContents(srcConflict), QByteArray("origem"));
+
+    auto *cancel = panel->findChild<QAbstractButton *>(QStringLiteral("cancelBatch-3"));
+    QVERIFY(cancel != nullptr);
+    cancel->click();
+    releaseChunk.store(true); // libera o bloco atual para o worker observar o cancelamento
+    QVERIFY(finishedSpy.wait(10000));
+    bool thirdFinished = false;
+    const auto thirdResults = resultsForBatch(finishedSpy, id3, &thirdFinished);
+    QVERIFY(thirdFinished);
+    QCOMPARE(thirdResults.size(), 1);
+    QCOMPARE(thirdResults.at(0).status, FileOps::Status::Canceled);
+    QCOMPARE(fileContents(srcBlocked), bigPayload);
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("blocked.bin"))));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+    QVERIFY(!manager.hasActiveBatches());
+}
+
+void OperationsTest::panelAnswerSkipAndPanelCancelWakeWorker()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcConflict = srcRoot.filePath(QStringLiteral("wait.txt"));
+    const QString srcCancel = srcRoot.filePath(QStringLiteral("cancel.bin"));
+    QVERIFY(writePayload(srcConflict, QByteArray("origem")));
+    QByteArray bigPayload(2 * 1024 * 1024, 'c');
+    QVERIFY(writePayload(srcCancel, bigPayload));
+    const QString dstConflict = dstRoot.filePath(QStringLiteral("wait.txt"));
+    QVERIFY(writePayload(dstConflict, QByteArray("destino")));
+
+    std::atomic<bool> conflictReached{false};
+    std::atomic<bool> releaseConflict{false};
+    std::atomic<bool> chunkReached{false};
+    std::atomic<bool> releaseChunk{false};
+    setConflictPendingHookForTests([&] {
+        conflictReached.store(true);
+        while (!releaseConflict.load())
+            QThread::msleep(1);
+    });
+    setAfterChunkHookForTests([&] {
+        if (chunkReached.exchange(true)) {
+            while (!releaseChunk.load())
+                QThread::msleep(1);
+        }
+    });
+    const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
+    const auto resetChunk = qScopeGuard([] { setAfterChunkHookForTests({}); });
+    const auto releaseAll = qScopeGuard([&] {
+        releaseConflict.store(true);
+        releaseChunk.store(true);
+    });
+
+    OperationsManager manager;
+    auto *panel = qobject_cast<OperationsPanel *>(manager.panelWidget());
+    QVERIFY(panel != nullptr);
+
+    FileOps::Request conflictRequest;
+    conflictRequest.kind = FileOps::Kind::Copy;
+    conflictRequest.destinationDir = dstRoot.path();
+    conflictRequest.sources = QStringList{srcConflict};
+    FileOps::Request cancelRequest = conflictRequest;
+    cancelRequest.sources = QStringList{srcCancel};
+
+    QSignalSpy answerSpy(panel, &OperationsPanel::conflictAnswered);
+    QSignalSpy finishedSpy(&manager, &OperationsManager::batchFinished);
+    const quint64 id1 = manager.start(conflictRequest);
+    const quint64 id2 = manager.start(cancelRequest);
+    QCOMPARE(id1, quint64(1));
+    QCOMPARE(id2, quint64(2));
+
+    QTRY_VERIFY_WITH_TIMEOUT(conflictReached.load(), 3000);
+    QCOMPARE(finishedSpy.count(), 0);
+    auto *skip = panel->findChild<QAbstractButton *>(QStringLiteral("conflictSkip-1"));
+    QVERIFY(skip != nullptr);
+    auto *keepBoth = panel->findChild<QAbstractButton *>(QStringLiteral("conflictKeepBoth-1"));
+    auto *applyToRest = panel->findChild<QAbstractButton *>(QStringLiteral("conflictApplyToRest-1"));
+    QVERIFY(keepBoth != nullptr);
+    QVERIFY(applyToRest != nullptr);
+    skip->click();
+    skip->click(); // resposta duplicada não pode ser confundida com a pergunta seguinte
+    releaseConflict.store(true);
+    QCOMPARE(answerSpy.count(), 1);
+    QVERIFY(!skip->isEnabled());
+    QVERIFY(!keepBoth->isEnabled());
+    QVERIFY(!applyToRest->isEnabled());
+
+    QVERIFY(finishedSpy.wait(10000));
+    bool firstFinished = false;
+    const auto firstResults = resultsForBatch(finishedSpy, id1, &firstFinished);
+    QVERIFY(firstFinished);
+    QCOMPARE(firstResults.size(), 1);
+    QCOMPARE(firstResults.at(0).status, FileOps::Status::Skipped);
+    QCOMPARE(fileContents(dstConflict), QByteArray("destino"));
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("wait (2).txt"))));
+
+    QTRY_VERIFY_WITH_TIMEOUT(chunkReached.load(), 3000);
+    auto *cancel = panel->findChild<QAbstractButton *>(QStringLiteral("cancelBatch-2"));
+    QVERIFY(cancel != nullptr);
+    cancel->click();
+    releaseChunk.store(true);
+    QVERIFY(finishedSpy.wait(10000));
+    bool secondFinished = false;
+    const auto secondResults = resultsForBatch(finishedSpy, id2, &secondFinished);
+    QVERIFY(secondFinished);
+    QCOMPARE(secondResults.size(), 1);
+    QCOMPARE(secondResults.at(0).status, FileOps::Status::Canceled);
+    QCOMPARE(fileContents(srcCancel), bigPayload);
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("cancel.bin"))));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+    QVERIFY(!manager.hasActiveBatches());
+    manager.answerConflict(id1, ConflictChoice::KeepBoth, false); // sem lote ativo: ignorado
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("wait (2).txt"))));
+}
+
+void OperationsTest::panelAllowsOneAnswerPerConflictQuestion()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcA = srcRoot.filePath(QStringLiteral("one.txt"));
+    const QString srcB = srcRoot.filePath(QStringLiteral("two.txt"));
+    QVERIFY(writePayload(srcA, QByteArray("primeiro")));
+    QVERIFY(writePayload(srcB, QByteArray("segundo")));
+    const QString dstA = dstRoot.filePath(QStringLiteral("one.txt"));
+    const QString dstB = dstRoot.filePath(QStringLiteral("two.txt"));
+    QVERIFY(writePayload(dstA, QByteArray("destino-a")));
+    QVERIFY(writePayload(dstB, QByteArray("destino-b")));
+
+    std::atomic<int> hookCalls{0};
+    std::atomic<bool> releaseFirst{false};
+    std::atomic<bool> releaseSecond{false};
+    setConflictPendingHookForTests([&] {
+        const int call = hookCalls.fetch_add(1) + 1;
+        while (!(call == 1 ? releaseFirst.load() : releaseSecond.load()))
+            QThread::msleep(1);
+    });
+    const auto resetHook = qScopeGuard([] { setConflictPendingHookForTests({}); });
+    const auto releaseAll = qScopeGuard([&] {
+        releaseFirst.store(true);
+        releaseSecond.store(true);
+    });
+
+    OperationsManager manager;
+    auto *panel = qobject_cast<OperationsPanel *>(manager.panelWidget());
+    QVERIFY(panel != nullptr);
+
+    FileOps::Request request;
+    request.kind = FileOps::Kind::Copy;
+    request.destinationDir = dstRoot.path();
+    request.sources = QStringList{srcA, srcB};
+
+    QSignalSpy answerSpy(panel, &OperationsPanel::conflictAnswered);
+    QSignalSpy finishedSpy(&manager, &OperationsManager::batchFinished);
+    manager.start(request);
+
+    QTRY_VERIFY_WITH_TIMEOUT(hookCalls.load() == 1, 3000);
+    auto *skip = panel->findChild<QAbstractButton *>(QStringLiteral("conflictSkip-1"));
+    QVERIFY(skip != nullptr);
+    QVERIFY(skip->isEnabled());
+    skip->click();
+    QCOMPARE(answerSpy.count(), 1);
+    QVERIFY(!skip->isEnabled());
+    releaseFirst.store(true);
+
+    QTRY_VERIFY_WITH_TIMEOUT(hookCalls.load() == 2, 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(skip->isEnabled(), 1000); // nova pergunta reabilita a resposta
+    skip->click();
+    QCOMPARE(answerSpy.count(), 2);
+    releaseSecond.store(true);
+
+    QVERIFY(finishedSpy.wait(10000));
+    bool finished = false;
+    const auto results = resultsForBatch(finishedSpy, 1, &finished);
+    QVERIFY(finished);
+    QCOMPARE(results.size(), 2);
+    QCOMPARE(results.at(0).status, FileOps::Status::Skipped);
+    QCOMPARE(results.at(1).status, FileOps::Status::Skipped);
+    QCOMPARE(fileContents(dstA), QByteArray("destino-a"));
+    QCOMPARE(fileContents(dstB), QByteArray("destino-b"));
+}
+
+void OperationsTest::clipboardClaimsSkipSecondMoveBatch()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir firstDst;
+    QTemporaryDir secondDst;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(firstDst.isValid());
+    QVERIFY(secondDst.isValid());
+
+    const QString src = srcRoot.filePath(QStringLiteral("mover.bin"));
+    const QByteArray payload("conteudo-unico");
+    QVERIFY(writePayload(src, payload));
+
+    OperationsManager manager;
+    const int baseGeneration = manager.clipboardGeneration();
+    QVERIFY(QMetaObject::invokeMethod(QApplication::clipboard(), "changed",
+                                      Q_ARG(QClipboard::Mode, QClipboard::Clipboard)));
+    QCOMPARE(manager.clipboardGeneration(), baseGeneration + 1);
+
+    auto *ownWrite = new QMimeData;
+    ownWrite->setData(QStringLiteral("application/x-fm-clipboard-write"), QByteArray("42"));
+    QApplication::clipboard()->setMimeData(ownWrite);
+    const int afterOwnWrite = manager.clipboardGeneration();
+    QVERIFY(QMetaObject::invokeMethod(QApplication::clipboard(), "changed",
+                                      Q_ARG(QClipboard::Mode, QClipboard::Clipboard)));
+    QCOMPARE(manager.clipboardGeneration(), afterOwnWrite);
+
+    std::atomic<bool> chunkReached{false};
+    std::atomic<bool> releaseChunk{false};
+    std::atomic<int> publishCalls{0};
+    std::atomic<int> removeCalls{0};
+    setPublishHookForTests([&publishCalls](const QString &, const QString &, int *errorCode) {
+        if (publishCalls.fetch_add(1) == 0) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    setAfterChunkHookForTests([&] {
+        if (!chunkReached.exchange(true)) {
+            while (!releaseChunk.load())
+                QThread::msleep(1);
+        }
+    });
+    setRemoveSourceHookForTests([&removeCalls](const QString &path) {
+        removeCalls.fetch_add(1);
+        return QFile::remove(path);
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+    const auto resetChunk = qScopeGuard([] { setAfterChunkHookForTests({}); });
+    const auto resetRemove = qScopeGuard([] { setRemoveSourceHookForTests({}); });
+    const auto releaseAll = qScopeGuard([&] { releaseChunk.store(true); });
+
+    FileOps::Request first;
+    first.kind = FileOps::Kind::Move;
+    first.destinationDir = firstDst.path();
+    first.sources = QStringList{src};
+    FileOps::Request second = first;
+    second.destinationDir = secondDst.path();
+
+    QSignalSpy finishedSpy(&manager, &OperationsManager::batchFinished);
+    const quint64 id1 = manager.start(first);
+    const quint64 id2 = manager.start(second);
+    QCOMPARE(id1, quint64(1));
+    QCOMPARE(id2, quint64(2));
+
+    QTRY_VERIFY_WITH_TIMEOUT(chunkReached.load(), 3000);
+    QVERIFY(finishedSpy.wait(10000));
+    bool secondFinished = false;
+    const auto secondResults = resultsForBatch(finishedSpy, id2, &secondFinished);
+    QVERIFY(secondFinished);
+    QCOMPARE(secondResults.size(), 1);
+    QCOMPARE(secondResults.at(0).status, FileOps::Status::Skipped);
+    QCOMPARE(secondResults.at(0).detail, QStringLiteral("Origem já em outro lote de movimentação"));
+    QVERIFY(!QFileInfo::exists(secondDst.filePath(QStringLiteral("mover.bin"))));
+    QCOMPARE(fileContents(src), payload);
+
+    releaseChunk.store(true);
+    QVERIFY(finishedSpy.wait(10000));
+    bool firstFinished = false;
+    const auto firstResults = resultsForBatch(finishedSpy, id1, &firstFinished);
+    QVERIFY(firstFinished);
+    QCOMPARE(firstResults.size(), 1);
+    QCOMPARE(firstResults.at(0).status, FileOps::Status::Done);
+    QCOMPARE(fileContents(firstDst.filePath(QStringLiteral("mover.bin"))), payload);
+    QVERIFY(!QFileInfo::exists(src));
+    QVERIFY(!QFileInfo::exists(secondDst.filePath(QStringLiteral("mover.bin"))));
+    QCOMPARE(publishCalls.load(), 2); // somente o primeiro lote publicou
+    QCOMPARE(removeCalls.load(), 1);  // somente o primeiro lote removeu
+    QVERIFY(!hasLeftoverTemp(firstDst.path()));
+    QVERIFY(!hasLeftoverTemp(secondDst.path()));
+    QVERIFY(!manager.hasActiveBatches());
 }
 
 QTEST_MAIN(OperationsTest)
