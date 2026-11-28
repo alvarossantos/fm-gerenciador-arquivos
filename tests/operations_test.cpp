@@ -164,6 +164,7 @@ private slots:
     void destinationCreatedDuringCopyTriggersConflict();
     void keepBothSameFilesystemRenamesDirectlyWithoutTemp();
     void applyToRestIsScopedToOneBatch();
+    void staleConflictAnswerIsNotAppliedToNextQuestion();
 };
 
 void OperationsTest::copyPublishesOnlyAfterFullChunkedCopy()
@@ -1501,6 +1502,103 @@ void OperationsTest::applyToRestIsScopedToOneBatch()
     QCOMPARE(results2.at(0).status, FileOps::Status::Skipped);
     QVERIFY(!QFileInfo::exists(dstDir.filePath(QStringLiteral("three (2).txt"))));
     QCOMPARE(fileContents(dstDir.filePath(QStringLiteral("three.txt"))), preexisting);
+    QVERIFY(!hasLeftoverTemp(dstDir.path()));
+}
+
+void OperationsTest::staleConflictAnswerIsNotAppliedToNextQuestion()
+{
+    QTemporaryDir srcDir;
+    QTemporaryDir dstDir;
+    QVERIFY(srcDir.isValid());
+    QVERIFY(dstDir.isValid());
+
+    const QByteArray first("primeiro");
+    const QByteArray second("segundo");
+    const QByteArray preexisting("destino-original");
+    const QString srcA = srcDir.filePath(QStringLiteral("one.txt"));
+    const QString srcB = srcDir.filePath(QStringLiteral("two.txt"));
+    QVERIFY(writePayload(srcA, first));
+    QVERIFY(writePayload(srcB, second));
+    const QString destA = dstDir.filePath(QStringLiteral("one.txt"));
+    const QString destB = dstDir.filePath(QStringLiteral("two.txt"));
+    QVERIFY(writePayload(destA, preexisting));
+    QVERIFY(writePayload(destB, preexisting));
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = dstDir.path();
+    req.sources = QStringList{srcA, srcB};
+
+    auto run = prepareWorker(38, req);
+    auto state = run->state;
+    std::atomic<int> calls{0};
+    std::atomic<bool> releaseFirst{false};
+    std::atomic<bool> releaseSecond{false};
+    std::atomic<int> staleSerial{0};
+
+    setConflictPendingHookForTests([&] {
+        const int n = calls.fetch_add(1) + 1;
+        if (n == 1) {
+            while (!releaseFirst.load())
+                QThread::msleep(1);
+        } else if (n == 2) {
+            // Resposta duplicada/tardia da primeira pergunta: carimba o serial antigo.
+            QMutexLocker locker(&state->mutex);
+            state->decision = ConflictChoice::KeepBoth;
+            state->answerSerial = staleSerial.load();
+            state->applyToRest = false;
+            state->decisionReady = true;
+            state->condition.wakeAll();
+            while (!releaseSecond.load())
+                QThread::msleep(1);
+        }
+    });
+    const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
+    const auto releaseAll = qScopeGuard([&] {
+        releaseFirst.store(true);
+        releaseSecond.store(true);
+    });
+
+    QSignalSpy conflictSpy(run->worker, &BatchWorker::conflict);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QTRY_VERIFY_WITH_TIMEOUT(calls.load() >= 1, 3000);
+    {
+        QMutexLocker locker(&state->mutex);
+        staleSerial.store(state->requestSerial);
+    }
+    QCOMPARE(staleSerial.load(), 1);
+
+    FileOps::answerConflict(state, ConflictChoice::Skip, false);
+    {
+        QMutexLocker locker(&state->mutex);
+        QCOMPARE(state->answerSerial, staleSerial.load());
+    }
+    releaseFirst.store(true);
+
+    QTRY_VERIFY_WITH_TIMEOUT(calls.load() >= 2, 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(conflictSpy.count() == 2, 1000);
+    releaseSecond.store(true);
+
+    // Mesmo com a resposta obsoleta acordando o worker, ele continua esperando.
+    QTest::qWait(200);
+    QCOMPARE(finishedSpy.count(), 0);
+    QCOMPARE(fileContents(destB), preexisting);
+    QVERIFY(!QFileInfo::exists(dstDir.filePath(QStringLiteral("two (2).txt"))));
+
+    FileOps::answerConflict(state, ConflictChoice::Skip, false); // resposta do serial atual
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QCOMPARE(calls.load(), 2);
+    QCOMPARE(finishedSpy.count(), 1);
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 2);
+    QCOMPARE(results.at(0).status, FileOps::Status::Skipped);
+    QCOMPARE(results.at(1).status, FileOps::Status::Skipped);
+    QCOMPARE(fileContents(destA), preexisting);
+    QCOMPARE(fileContents(destB), preexisting);
     QVERIFY(!hasLeftoverTemp(dstDir.path()));
 }
 

@@ -657,10 +657,15 @@ ConflictChoice BatchWorker::askConflict(const QString &source, const QString &de
 {
     if (!m_state)
         return ConflictChoice::Skip;
+    int serial = 0;
+    bool previousApplyToRest = false;
     {
         QMutexLocker locker(&m_state->mutex);
         if (m_state->cancelRequested)
             return ConflictChoice::None;
+        ++m_state->requestSerial;
+        serial = m_state->requestSerial;
+        previousApplyToRest = m_state->applyToRest;
         m_state->decision = ConflictChoice::None;
         m_state->decisionReady = false;
     }
@@ -671,10 +676,24 @@ ConflictChoice BatchWorker::askConflict(const QString &source, const QString &de
         hook(); // fora do mutex: o painel pode responder/chamar requestCancel
 
     m_state->mutex.lock();
-    while (!m_state->cancelRequested && !m_state->decisionReady)
-        m_state->condition.wait(&m_state->mutex);
-    const bool canceled = m_state->cancelRequested;
-    const ConflictChoice decision = m_state->decision;
+    ConflictChoice decision = ConflictChoice::None;
+    bool canceled = false;
+    for (;;) {
+        while (!m_state->cancelRequested && !m_state->decisionReady)
+            m_state->condition.wait(&m_state->mutex);
+        if (m_state->cancelRequested) {
+            canceled = true;
+            break;
+        }
+        if (m_state->answerSerial == serial) {
+            decision = m_state->decision;
+            break;
+        }
+        // Resposta obsoleta (serial de outro item): descarta e continua esperando.
+        m_state->decision = ConflictChoice::None;
+        m_state->decisionReady = false;
+        m_state->applyToRest = previousApplyToRest;
+    }
     m_state->mutex.unlock();
     if (canceled)
         return ConflictChoice::None; // cancelamento tem precedência sobre a resposta
@@ -996,6 +1015,7 @@ void answerConflict(const std::shared_ptr<BatchState> &state, ConflictChoice cho
         return;
     QMutexLocker locker(&state->mutex);
     state->decision = choice;
+    state->answerSerial = state->requestSerial;
     state->applyToRest = applyToRest;
     state->decisionReady = true;
     state->condition.wakeAll();

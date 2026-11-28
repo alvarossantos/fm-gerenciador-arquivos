@@ -59,7 +59,8 @@ struct BatchState {
     ConflictChoice decision = ConflictChoice::None;
     bool decisionReady = false;
     bool applyToRest = false;
-    int requestSerial = 0;
+    int requestSerial = 0;   // serial da pergunta pendente, monotônico dentro do lote
+    int answerSerial = 0;    // serial da pergunta que originou a resposta atual
 };
 
 Q_DECLARE_METATYPE(FileOps::Request)
