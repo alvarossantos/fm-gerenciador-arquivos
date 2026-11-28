@@ -8,9 +8,11 @@
 #include <QMutexLocker>
 #include <QRandomGenerator>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QThread>
 
 #include <cerrno>
+#include <dirent.h>
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <sys/stat.h>
@@ -60,14 +62,6 @@ bool publishRename(const QString &from, const QString &to, int *errorCode)
     if (errorCode)
         *errorCode = err;
     return rc == 0;
-}
-
-bool removeSourceFile(const QString &path)
-{
-    const auto hook = copyHook(g_removeSourceHook);
-    if (hook)
-        return hook(path);
-    return QFile::remove(path);
 }
 
 QString makeTempPath(const QString &dir, const QString &baseName, QString *error)
@@ -128,40 +122,406 @@ QByteArray sha256File(const QString &path, QString *error)
     return hash.result();
 }
 
-bool verifyRegularFileUnchanged(const QString &path, const QByteArray &expectedDigest, QString *detail)
+QByteArray readLinkText(const QString &path, QString *error)
+{
+    const QByteArray encoded = QFile::encodeName(path);
+    QByteArray buffer(4096, Qt::Uninitialized);
+    const ssize_t n = ::readlink(encoded.constData(), buffer.data(), buffer.size());
+    if (n < 0) {
+        if (error)
+            *error = QString::fromLocal8Bit(strerror(errno));
+        return {};
+    }
+    if (n >= buffer.size()) {
+        if (error)
+            *error = QStringLiteral("Link simbólico muito longo");
+        return {};
+    }
+    buffer.resize(int(n));
+    return buffer;
+}
+
+QStringList directoryChildren(const QString &path, QString *error)
+{
+    DIR *dir = ::opendir(QFile::encodeName(path).constData());
+    if (!dir) {
+        if (error)
+            *error = QString::fromLocal8Bit(strerror(errno));
+        return {};
+    }
+    QStringList names;
+    while (const dirent *entry = ::readdir(dir)) {
+        const QByteArray name(entry->d_name);
+        if (name == "." || name == "..")
+            continue;
+        names << QFile::decodeName(name);
+    }
+    ::closedir(dir);
+    names.sort(Qt::CaseSensitive);
+    return names;
+}
+
+QString unsupportedTypeDetail(mode_t type)
+{
+    if (S_ISFIFO(type))
+        return QStringLiteral("Tipo de entrada não suportado: FIFO");
+    if (S_ISSOCK(type))
+        return QStringLiteral("Tipo de entrada não suportado: socket");
+    if (S_ISCHR(type))
+        return QStringLiteral("Tipo de entrada não suportado: dispositivo de caractere");
+    if (S_ISBLK(type))
+        return QStringLiteral("Tipo de entrada não suportado: dispositivo de bloco");
+    return {};
+}
+
+const QString kCollisionMessage = QStringLiteral("Já existe um arquivo com esse nome. Escolha outro nome.");
+const QString kChangedMessage = QStringLiteral("Origem alterada durante a cópia");
+const QString kRemovalFailedMessage =
+    QStringLiteral("Cópia concluída, mas a origem não pôde ser removida por completo");
+
+struct EntrySnapshot {
+    QString relative;
+    dev_t device = 0;
+    ino_t inode = 0;
+    mode_t type = 0;
+    mode_t mode = 0;
+    qint64 size = 0;
+    struct timespec mtime = {};
+    QByteArray digest;
+    QByteArray linkText;
+};
+
+struct SourceSnapshot {
+    QVector<EntrySnapshot> entries;
+};
+
+bool collectSnapshot(const QString &path, const QString &relative, SourceSnapshot &snapshot, QString *error)
+{
+    struct stat st{};
+    if (::lstat(QFile::encodeName(path).constData(), &st) != 0) {
+        if (error)
+            *error = errno == ENOENT ? QStringLiteral("Origem não encontrada")
+                                     : QString::fromLocal8Bit(strerror(errno));
+        return false;
+    }
+
+    EntrySnapshot entry;
+    entry.relative = relative;
+    entry.device = st.st_dev;
+    entry.inode = st.st_ino;
+    entry.type = st.st_mode & S_IFMT;
+    entry.mode = st.st_mode & 07777;
+    entry.size = st.st_size;
+    entry.mtime = st.st_mtim;
+
+    if (S_ISREG(st.st_mode)) {
+        QString hashError;
+        entry.digest = sha256File(path, &hashError);
+        if (!hashError.isEmpty()) {
+            if (error)
+                *error = hashError;
+            return false;
+        }
+    } else if (S_ISLNK(st.st_mode)) {
+        QString linkError;
+        entry.linkText = readLinkText(path, &linkError);
+        if (!linkError.isEmpty()) {
+            if (error)
+                *error = linkError;
+            return false;
+        }
+    } else if (!S_ISDIR(st.st_mode)) {
+        if (error)
+            *error = unsupportedTypeDetail(entry.type);
+        return false;
+    }
+
+    snapshot.entries.append(entry);
+
+    if (S_ISDIR(st.st_mode)) {
+        QString readError;
+        const QStringList children = directoryChildren(path, &readError);
+        if (!readError.isEmpty()) {
+            if (error)
+                *error = readError;
+            return false;
+        }
+        for (const QString &name : children) {
+            const QString childRelative = relative.isEmpty() ? name : relative + QLatin1Char('/') + name;
+            if (!collectSnapshot(QDir(path).filePath(name), childRelative, snapshot, error))
+                return false;
+        }
+    }
+    return true;
+}
+
+bool takeSnapshot(const QString &path, SourceSnapshot *snapshot, QString *error)
+{
+    snapshot->entries.clear();
+    return collectSnapshot(path, QString(), *snapshot, error);
+}
+
+bool verifySourceUnchanged(const QString &source, const SourceSnapshot &expected, QString *detail)
 {
     const auto hook = copyHook(g_verifySourceHook);
     if (hook) {
-        if (!hook(path)) {
+        if (!hook(source)) {
             if (detail)
-                *detail = QStringLiteral("Origem alterada durante a cópia");
+                *detail = kChangedMessage;
             return false;
         }
         return true;
     }
 
-    const QFileInfo fi(path);
-    if (!fi.exists() || !fi.isFile() || fi.isSymLink()) {
+    SourceSnapshot current;
+    QString error;
+    if (!takeSnapshot(source, &current, &error)) {
         if (detail)
-            *detail = QStringLiteral("Origem alterada durante a cópia");
+            *detail = QStringLiteral("%1: %2").arg(kChangedMessage, error);
         return false;
     }
-    QString err;
-    const QByteArray actual = sha256File(path, &err);
-    if (actual.isEmpty() && !err.isEmpty()) {
+    if (current.entries.size() != expected.entries.size()) {
         if (detail)
-            *detail = QStringLiteral("Origem alterada durante a cópia: %1").arg(err);
+            *detail = kChangedMessage;
         return false;
     }
-    if (actual != expectedDigest) {
-        if (detail)
-            *detail = QStringLiteral("Origem alterada durante a cópia");
-        return false;
+    for (int i = 0; i < expected.entries.size(); ++i) {
+        const EntrySnapshot &before = expected.entries.at(i);
+        const EntrySnapshot &now = current.entries.at(i);
+        if (before.relative != now.relative || before.device != now.device || before.inode != now.inode
+            || before.type != now.type || before.mode != now.mode || before.size != now.size
+            || before.mtime.tv_sec != now.mtime.tv_sec || before.mtime.tv_nsec != now.mtime.tv_nsec
+            || before.digest != now.digest || before.linkText != now.linkText) {
+            if (detail)
+                *detail = kChangedMessage;
+            return false;
+        }
     }
     return true;
 }
 
-const QString kCollisionMessage = QStringLiteral("Já existe um arquivo com esse nome. Escolha outro nome.");
+bool removeTree(const QString &path)
+{
+    const QFileInfo fi(path);
+    if (fi.isDir() && !fi.isSymLink()) {
+        const QStringList children = directoryChildren(path, nullptr);
+        for (const QString &name : children) {
+            if (!removeTree(QDir(path).filePath(name)))
+                return false;
+        }
+        ::chmod(QFile::encodeName(path).constData(), 0700);
+        return QDir().rmdir(path);
+    }
+    return QFile::remove(path);
+}
+
+bool removeSourcePath(const QString &path)
+{
+    const auto hook = copyHook(g_removeSourceHook);
+    if (hook)
+        return hook(path);
+    return removeTree(path);
+}
+
+struct PendingDir {
+    QString staging;
+    QString destination;
+    mode_t mode = 0;
+    struct timespec atime = {};
+    struct timespec mtime = {};
+    bool root = false;
+};
+
+struct CopyContext {
+    std::function<bool()> canceled;
+    std::function<void(qint64)> addBytes;
+    QVector<PendingDir> dirs;
+    int depth = 0;
+    QString warnings;
+};
+
+void addMtimeWarning(CopyContext &ctx, const QString &path)
+{
+    if (!ctx.warnings.isEmpty())
+        ctx.warnings += QStringLiteral("; ");
+    ctx.warnings += QStringLiteral("Não foi possível preservar mtime de %1").arg(QFileInfo(path).fileName());
+}
+
+FileOps::Result copyEntry(const QString &source, const QString &destination, CopyContext &ctx)
+{
+    FileOps::Result r;
+    r.source = source;
+    r.destination = destination;
+
+    struct stat st{};
+    if (::lstat(QFile::encodeName(source).constData(), &st) != 0) {
+        r.detail = errno == ENOENT ? QStringLiteral("Origem não encontrada")
+                                   : QString::fromLocal8Bit(strerror(errno));
+        return r;
+    }
+    const QString unsupported = unsupportedTypeDetail(st.st_mode & S_IFMT);
+    if (!unsupported.isEmpty()) {
+        r.detail = unsupported;
+        return r;
+    }
+    if (ctx.canceled && ctx.canceled()) {
+        r.status = FileOps::Status::Canceled;
+        return r;
+    }
+
+    QString tempError;
+    const QString tempPath = makeTempPath(QFileInfo(destination).absolutePath(), QFileInfo(source).fileName(),
+                                          &tempError);
+    if (tempPath.isEmpty()) {
+        r.detail = tempError.isEmpty() ? QStringLiteral("Não foi possível criar arquivo temporário") : tempError;
+        return r;
+    }
+    bool published = false;
+    const auto cleanup = qScopeGuard([&] {
+        if (!published)
+            removeTree(tempPath);
+    });
+
+    const QByteArray tempEncoded = QFile::encodeName(tempPath);
+    if (S_ISLNK(st.st_mode)) {
+        QString linkError;
+        const QByteArray target = readLinkText(source, &linkError);
+        if (!linkError.isEmpty()) {
+            r.detail = linkError;
+            return r;
+        }
+        QFile::remove(tempPath);
+        if (::symlink(target.constData(), tempEncoded.constData()) != 0) {
+            r.detail = QString::fromLocal8Bit(strerror(errno));
+            return r;
+        }
+        struct timespec times[2] = { st.st_atim, st.st_mtim };
+        if (::utimensat(AT_FDCWD, tempEncoded.constData(), times, AT_SYMLINK_NOFOLLOW) != 0)
+            addMtimeWarning(ctx, source);
+    } else if (S_ISDIR(st.st_mode)) {
+        QFile::remove(tempPath);
+        if (::mkdir(tempEncoded.constData(), 0700) != 0) {
+            r.detail = QString::fromLocal8Bit(strerror(errno));
+            return r;
+        }
+        PendingDir pending{tempPath, destination, st.st_mode & 07777, st.st_atim, st.st_mtim,
+                           ctx.depth == 0};
+        ctx.dirs.append(pending);
+        ++ctx.depth;
+        const auto leaveDir = qScopeGuard([&ctx] { --ctx.depth; });
+        QString childrenError;
+        const QStringList children = directoryChildren(source, &childrenError);
+        if (!childrenError.isEmpty()) {
+            r.detail = childrenError;
+            return r;
+        }
+        for (const QString &name : children) {
+            if (ctx.canceled && ctx.canceled()) {
+                r.status = FileOps::Status::Canceled;
+                return r;
+            }
+            const FileOps::Result child = copyEntry(QDir(source).filePath(name),
+                                                    QDir(tempPath).filePath(name), ctx);
+            r.bytes += child.bytes;
+            if (child.status != FileOps::Status::Done) {
+                r.status = child.status;
+                r.detail = child.detail;
+                return r;
+            }
+        }
+        if (ctx.depth == 1) {
+            // Permissões finais dos diretórios dos filhos para o pai, para permitir gravar dentro de pastas
+            // somente leitura enquanto a árvore está sendo montada.
+            for (auto it = ctx.dirs.crbegin(); it != ctx.dirs.crend(); ++it) {
+                const QString &target = it->root ? it->staging : it->destination;
+                const QByteArray encoded = QFile::encodeName(target);
+                if (::chmod(encoded.constData(), it->mode) != 0) {
+                    r.detail = QStringLiteral("Não foi possível preservar permissões do diretório: %1")
+                                   .arg(QString::fromLocal8Bit(strerror(errno)));
+                    r.status = FileOps::Status::Failed;
+                    return r;
+                }
+                struct timespec times[2] = { it->atime, it->mtime };
+                if (::utimensat(AT_FDCWD, encoded.constData(), times, 0) != 0)
+                    addMtimeWarning(ctx, target);
+            }
+            ctx.dirs.clear();
+        }
+    } else {
+        QFile in(source);
+        if (!in.open(QIODevice::ReadOnly)) {
+            r.detail = in.errorString();
+            return r;
+        }
+        QFile out(tempPath);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            r.detail = out.errorString();
+            return r;
+        }
+
+        QByteArray buf;
+        buf.resize(1024 * 1024);
+        while (!in.atEnd()) {
+            if (ctx.canceled && ctx.canceled()) {
+                r.status = FileOps::Status::Canceled;
+                return r;
+            }
+            const qint64 n = in.read(buf.data(), buf.size());
+            if (n < 0) {
+                r.detail = in.errorString();
+                return r;
+            }
+            qint64 written = 0;
+            while (written < n) {
+                const qint64 w = out.write(buf.constData() + written, n - written);
+                if (w < 0) {
+                    r.detail = out.errorString();
+                    return r;
+                }
+                written += w;
+            }
+            if (!out.flush()) {
+                r.detail = out.errorString();
+                return r;
+            }
+            r.bytes += n;
+            if (ctx.addBytes)
+                ctx.addBytes(n);
+            callAfterChunkHook();
+            if (ctx.canceled && ctx.canceled()) {
+                r.status = FileOps::Status::Canceled;
+                return r;
+            }
+        }
+        in.close();
+        out.close();
+        if (out.error() != QFileDevice::NoError) {
+            r.detail = out.errorString();
+            return r;
+        }
+        if (::chmod(tempEncoded.constData(), st.st_mode & 07777) != 0) {
+            r.detail = QStringLiteral("Não foi possível preservar permissões do arquivo");
+            return r;
+        }
+        struct timespec times[2] = { st.st_atim, st.st_mtim };
+        if (::utimensat(AT_FDCWD, tempEncoded.constData(), times, 0) != 0)
+            addMtimeWarning(ctx, source);
+    }
+
+    if (ctx.canceled && ctx.canceled()) {
+        r.status = FileOps::Status::Canceled;
+        return r;
+    }
+
+    int err = 0;
+    if (!publishRename(tempPath, destination, &err)) {
+        r.detail = err == EEXIST ? kCollisionMessage : QString::fromLocal8Bit(strerror(err));
+        return r;
+    }
+    published = true;
+    r.status = FileOps::Status::Done;
+    return r;
+}
 
 void registerMetaTypes()
 {
@@ -239,131 +599,21 @@ void BatchWorker::run()
 FileOps::Result BatchWorker::copyFileItem(const QString &source, const QString &destination,
                                           qint64 &doneBytes, qint64 totalBytes)
 {
-    FileOps::Result r;
+    CopyContext ctx;
+    ctx.canceled = [this] { return isCanceled(); };
+    ctx.addBytes = [this, &doneBytes, totalBytes](qint64 n) {
+        doneBytes += n;
+        emitProgress(doneBytes, totalBytes);
+    };
+
+    FileOps::Result r = copyEntry(source, destination, ctx);
     r.source = source;
     r.destination = destination;
-
-    const QFileInfo srcInfo(source);
-    if (!srcInfo.exists()) {
-        r.status = FileOps::Status::Failed;
-        r.detail = QStringLiteral("Origem não encontrada");
-        return r;
+    if (!ctx.warnings.isEmpty()) {
+        if (!r.detail.isEmpty())
+            r.detail += QStringLiteral("; ");
+        r.detail += ctx.warnings;
     }
-
-    if (isCanceled()) {
-        r.status = FileOps::Status::Canceled;
-        return r;
-    }
-
-    QFile in(source);
-    if (!in.open(QIODevice::ReadOnly)) {
-        r.status = FileOps::Status::Failed;
-        r.detail = in.errorString();
-        return r;
-    }
-
-    QString tempErr;
-    const QString tempPath = makeTempPath(QFileInfo(destination).absolutePath(), srcInfo.fileName(), &tempErr);
-    if (tempPath.isEmpty()) {
-        r.status = FileOps::Status::Failed;
-        r.detail = tempErr.isEmpty() ? QStringLiteral("Não foi possível criar arquivo temporário") : tempErr;
-        return r;
-    }
-    QFile out(tempPath);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        r.status = FileOps::Status::Failed;
-        r.detail = out.errorString();
-        QFile::remove(tempPath);
-        return r;
-    }
-
-    const qint64 chunkSize = 1024 * 1024;
-    QByteArray buf;
-    buf.resize(int(chunkSize));
-    bool canceled = false;
-    while (!in.atEnd()) {
-        if (isCanceled()) {
-            canceled = true;
-            break;
-        }
-        const qint64 n = in.read(buf.data(), buf.size());
-        if (n < 0) {
-            out.close();
-            QFile::remove(tempPath);
-            r.status = FileOps::Status::Failed;
-            r.detail = in.errorString();
-            return r;
-        }
-        qint64 writtenTotal = 0;
-        while (writtenTotal < n) {
-            const qint64 w = out.write(buf.constData() + writtenTotal, n - writtenTotal);
-            if (w < 0) {
-                out.close();
-                QFile::remove(tempPath);
-                r.status = FileOps::Status::Failed;
-                r.detail = out.errorString();
-                return r;
-            }
-            writtenTotal += w;
-        }
-        if (!out.flush()) {
-            out.close();
-            QFile::remove(tempPath);
-            r.status = FileOps::Status::Failed;
-            r.detail = out.errorString();
-            return r;
-        }
-        doneBytes += n;
-        r.bytes += n;
-        emitProgress(doneBytes, totalBytes);
-        callAfterChunkHook();
-        if (isCanceled()) {
-            canceled = true;
-            break;
-        }
-    }
-
-    in.close();
-    out.close();
-    if (out.error() != QFileDevice::NoError) {
-        QFile::remove(tempPath);
-        r.status = FileOps::Status::Failed;
-        r.detail = out.errorString();
-        return r;
-    }
-
-    if (canceled || isCanceled()) {
-        QFile::remove(tempPath);
-        r.status = FileOps::Status::Canceled;
-        // roll back doneBytes for this item? progress reported done bytes - leave as is; simpler
-        return r;
-    }
-
-    if (!QFile::setPermissions(tempPath, srcInfo.permissions())) {
-        QFile::remove(tempPath);
-        r.status = FileOps::Status::Failed;
-        r.detail = QStringLiteral("Não foi possível preservar permissões do arquivo");
-        return r;
-    }
-
-    if (isCanceled()) {
-        QFile::remove(tempPath);
-        r.status = FileOps::Status::Canceled;
-        return r;
-    }
-
-    int err = 0;
-    if (!publishRename(tempPath, destination, &err)) {
-        QFile::remove(tempPath);
-        if (err == EEXIST)
-            r.detail = kCollisionMessage;
-        else
-            r.detail = QString::fromLocal8Bit(strerror(err));
-        r.status = FileOps::Status::Failed;
-        return r;
-    }
-
-    r.status = FileOps::Status::Done;
     return r;
 }
 
@@ -374,19 +624,38 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
     r.source = source;
     r.destination = destination;
 
-    const QFileInfo srcInfo(source);
-    if (!srcInfo.exists()) {
+    struct stat st{};
+    if (::lstat(QFile::encodeName(source).constData(), &st) != 0) {
         r.status = FileOps::Status::Failed;
-        r.detail = QStringLiteral("Origem não encontrada");
+        r.detail = errno == ENOENT ? QStringLiteral("Origem não encontrada")
+                                   : QString::fromLocal8Bit(strerror(errno));
         return r;
     }
-
+    const QString unsupported = unsupportedTypeDetail(st.st_mode & S_IFMT);
+    if (!unsupported.isEmpty()) {
+        r.status = FileOps::Status::Failed;
+        r.detail = unsupported;
+        return r;
+    }
     if (isCanceled()) {
         r.status = FileOps::Status::Canceled;
         return r;
     }
 
-    // Try direct rename first (same fs)
+    const QString sourcePath = QDir::cleanPath(QFileInfo(source).absoluteFilePath());
+    const QString destPath = QDir::cleanPath(QFileInfo(destination).absoluteFilePath());
+    if (sourcePath == destPath) {
+        r.status = FileOps::Status::NoOp;
+        r.detail = QStringLiteral("Origem e destino são o mesmo caminho");
+        return r;
+    }
+    if (S_ISDIR(st.st_mode) && destPath.startsWith(sourcePath + QLatin1Char('/'))) {
+        r.status = FileOps::Status::Failed;
+        r.detail = QStringLiteral("Não é possível mover uma pasta para dentro de si");
+        return r;
+    }
+
+    // Tentativa direta primeiro (mesmo filesystem).
     int err = 0;
     if (publishRename(source, destination, &err)) {
         const qint64 sz = fileSizeForProgress(destination);
@@ -398,11 +667,11 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
     }
 
     if (err == EXDEV) {
-        QString digestErr;
-        const QByteArray srcDigest = sha256File(source, &digestErr);
-        if (srcDigest.isEmpty() && !digestErr.isEmpty()) {
+        SourceSnapshot snapshot;
+        QString snapshotError;
+        if (!takeSnapshot(source, &snapshot, &snapshotError)) {
             r.status = FileOps::Status::Failed;
-            r.detail = QStringLiteral("Não foi possível verificar origem: %1").arg(digestErr);
+            r.detail = QStringLiteral("Não foi possível verificar origem: %1").arg(snapshotError);
             return r;
         }
 
@@ -414,27 +683,22 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
         }
 
         QString verifyDetail;
-        if (!verifyRegularFileUnchanged(source, srcDigest, &verifyDetail)) {
+        if (!verifySourceUnchanged(source, snapshot, &verifyDetail)) {
             copyRes.status = FileOps::Status::PublishedSourceChanged;
-            copyRes.detail = verifyDetail.isEmpty() ? QStringLiteral("Origem alterada durante a cópia") : verifyDetail;
+            copyRes.detail = verifyDetail.isEmpty() ? kChangedMessage : verifyDetail;
             return copyRes;
         }
-        if (!removeSourceFile(source)) {
+        if (!removeSourcePath(source)) {
             copyRes.status = FileOps::Status::Done;
-            copyRes.detail = QStringLiteral("Cópia concluída, mas a origem não pôde ser removida por completo");
+            copyRes.detail = kRemovalFailedMessage;
             return copyRes;
         }
         copyRes.status = FileOps::Status::Done;
         return copyRes;
     }
 
-    if (err == EEXIST) {
-        r.status = FileOps::Status::Failed;
-        r.detail = kCollisionMessage;
-    } else {
-        r.status = FileOps::Status::Failed;
-        r.detail = QString::fromLocal8Bit(strerror(err));
-    }
+    r.status = FileOps::Status::Failed;
+    r.detail = err == EEXIST ? kCollisionMessage : QString::fromLocal8Bit(strerror(err));
     return r;
 }
 

@@ -10,8 +10,16 @@
 #include <QTemporaryDir>
 #include <QThread>
 
+#include <atomic>
 #include <cerrno>
+#include <cstring>
 #include <memory>
+
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
 
 #include "FileOperations.h"
 
@@ -23,6 +31,49 @@ QByteArray fileContents(const QString &path)
     if (!f.open(QIODevice::ReadOnly))
         return {};
     return f.readAll();
+}
+
+bool writePayload(const QString &path, const QByteArray &payload)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return false;
+    return f.write(payload) == payload.size() && f.flush();
+}
+
+QByteArray linkTarget(const QString &path)
+{
+    const QByteArray encoded = QFile::encodeName(path);
+    QByteArray buffer(4096, Qt::Uninitialized);
+    const ssize_t n = ::readlink(encoded.constData(), buffer.data(), buffer.size());
+    if (n < 0 || n > buffer.size())
+        return {};
+    buffer.resize(int(n));
+    return buffer;
+}
+
+bool restoreTimes(const QString &path, const struct stat &reference)
+{
+    struct timespec times[2] = { reference.st_atim, reference.st_mtim };
+    return ::utimensat(AT_FDCWD, QFile::encodeName(path).constData(), times, 0) == 0;
+}
+
+bool createUnixSocket(const QString &path)
+{
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+        return false;
+    const QByteArray encoded = QFile::encodeName(path);
+    if (encoded.isEmpty() || encoded.size() >= int(sizeof(sockaddr_un::sun_path))) {
+        ::close(fd);
+        return false;
+    }
+    struct sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    ::memcpy(addr.sun_path, encoded.constData(), size_t(encoded.size() + 1));
+    const bool ok = ::bind(fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0;
+    ::close(fd);
+    return ok;
 }
 
 bool hasLeftoverTemp(const QString &dirPath)
@@ -79,6 +130,14 @@ private slots:
     void exdevInjectedPublishesBeforeRemovingSource();
     void progressReportsKnownBytesForFiles();
     void publishHookFalseWithEexistReportsCollision();
+    void folderAppearsOnlyAfterWholeTreeAndReadOnlySource();
+    void symlinksKeepRawTextIncludingRelativeAndBroken();
+    void fifoAndSocketAreRejectedPerItemWithoutBlocking();
+    void sourceRewrittenWithSameSizeAndMtimeKeepsBoth();
+    void folderGainsFileDuringCopyKeepsBoth();
+    void exdevWithChangedSourceKeepsBoth();
+    void removalFailureAfterPublishReportsExactMessage();
+    void samePathMoveIsNoOpAndFolderIntoItselfIsRejected();
 };
 
 void OperationsTest::copyPublishesOnlyAfterFullChunkedCopy()
@@ -329,6 +388,523 @@ void OperationsTest::publishHookFalseWithEexistReportsCollision()
     QCOMPARE(results.at(0).detail, QStringLiteral("Já existe um arquivo com esse nome. Escolha outro nome."));
     QVERIFY(!QFileInfo::exists(dstDir.filePath(QStringLiteral("colide.txt"))));
     QVERIFY(!hasLeftoverTemp(dstDir.path()));
+}
+
+void OperationsTest::folderAppearsOnlyAfterWholeTreeAndReadOnlySource()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("readonly"));
+    QVERIFY(QDir().mkpath(srcDir + QStringLiteral("/sub")));
+    QByteArray payload(2 * 1024 * 1024 + 37, '\0');
+    for (int i = 0; i < payload.size(); ++i)
+        payload[i] = char(i % 251);
+    const QByteArray deep("conteudo-profundo");
+    QVERIFY(writePayload(srcDir + QStringLiteral("/child.bin"), payload));
+    QVERIFY(writePayload(srcDir + QStringLiteral("/sub/deep.txt"), deep));
+
+    struct stat srcRootStat{};
+    struct stat srcSubStat{};
+    QCOMPARE(::chmod(QFile::encodeName(srcDir).constData(), 0500), 0);
+    QCOMPARE(::lstat(QFile::encodeName(srcDir).constData(), &srcRootStat), 0);
+    QCOMPARE(::lstat(QFile::encodeName(srcDir + QStringLiteral("/sub")).constData(), &srcSubStat), 0);
+    const auto restoreSource = qScopeGuard([&srcDir] {
+        ::chmod(QFile::encodeName(srcDir).constData(), 0700);
+    });
+
+    const QString finalPath = dstRoot.filePath(QStringLiteral("readonly"));
+    const auto restoreDest = qScopeGuard([&finalPath] {
+        if (QFileInfo::exists(finalPath))
+            ::chmod(QFile::encodeName(finalPath).constData(), 0700);
+    });
+
+    int chunks = 0;
+    bool finalDuringCopy = false;
+    setAfterChunkHookForTests([&chunks, &finalDuringCopy, finalPath] {
+        ++chunks;
+        if (QFileInfo::exists(finalPath))
+            finalDuringCopy = true;
+    });
+    const auto resetChunk = qScopeGuard([] { setAfterChunkHookForTests({}); });
+
+    int publishes = 0;
+    bool finalDuringPublish = false;
+    setPublishHookForTests([&](const QString &, const QString &to, int *) {
+        if (to == finalPath) {
+            ++publishes;
+            if (QFileInfo::exists(finalPath))
+                finalDuringPublish = true;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(10, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QCOMPARE(finishedSpy.count(), 1);
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+    QVERIFY(chunks >= 2);
+    QVERIFY(!finalDuringCopy);
+    QCOMPARE(publishes, 1);
+    QVERIFY(!finalDuringPublish);
+    QCOMPARE(fileContents(finalPath + QStringLiteral("/child.bin")), payload);
+    QCOMPARE(fileContents(finalPath + QStringLiteral("/sub/deep.txt")), deep);
+
+    struct stat finalStat{};
+    struct stat finalSubStat{};
+    QCOMPARE(::lstat(QFile::encodeName(finalPath).constData(), &finalStat), 0);
+    QCOMPARE(::lstat(QFile::encodeName(finalPath + QStringLiteral("/sub")).constData(), &finalSubStat), 0);
+    QCOMPARE(finalStat.st_mode & 0777, srcRootStat.st_mode & 0777);
+    QCOMPARE(finalSubStat.st_mode & 0777, srcSubStat.st_mode & 0777);
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::symlinksKeepRawTextIncludingRelativeAndBroken()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("links"));
+    QVERIFY(QDir().mkpath(srcDir + QStringLiteral("/sub")));
+    QVERIFY(writePayload(srcDir + QStringLiteral("/target.txt"), QByteArray("alvo")));
+    QVERIFY(writePayload(srcDir + QStringLiteral("/sub/inner.txt"), QByteArray("interno")));
+
+    const QByteArray relative("target.txt");
+    const QByteArray nested("sub/inner.txt");
+    const QByteArray broken("nao-existe");
+    const QByteArray absolute = QFile::encodeName(srcDir + QStringLiteral("/target.txt"));
+    QCOMPARE(::symlink(relative.constData(), QFile::encodeName(srcDir + QStringLiteral("/rel")).constData()), 0);
+    QCOMPARE(::symlink(nested.constData(), QFile::encodeName(srcDir + QStringLiteral("/nested")).constData()), 0);
+    QCOMPARE(::symlink(broken.constData(), QFile::encodeName(srcDir + QStringLiteral("/broken")).constData()), 0);
+    QCOMPARE(::symlink(absolute.constData(), QFile::encodeName(srcDir + QStringLiteral("/abs")).constData()), 0);
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(11, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+
+    const QString dstDir = dstRoot.filePath(QStringLiteral("links"));
+    QCOMPARE(linkTarget(dstDir + QStringLiteral("/rel")), relative);
+    QCOMPARE(linkTarget(dstDir + QStringLiteral("/nested")), nested);
+    QCOMPARE(linkTarget(dstDir + QStringLiteral("/broken")), broken);
+    QCOMPARE(linkTarget(dstDir + QStringLiteral("/abs")), absolute);
+    QCOMPARE(fileContents(dstDir + QStringLiteral("/target.txt")), QByteArray("alvo"));
+    QCOMPARE(fileContents(dstDir + QStringLiteral("/sub/inner.txt")), QByteArray("interno"));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::fifoAndSocketAreRejectedPerItemWithoutBlocking()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString fifo = srcRoot.filePath(QStringLiteral("pipe.fifo"));
+    QCOMPARE(::mkfifo(QFile::encodeName(fifo).constData(), 0600), 0);
+    // Mantém uma ponta de escrita aberta: assim um open() indevido não trava o worker.
+    const int keepWriter = ::open(QFile::encodeName(fifo).constData(), O_RDWR | O_NONBLOCK);
+    QVERIFY(keepWriter >= 0);
+    const auto closeWriter = qScopeGuard([keepWriter] { ::close(keepWriter); });
+
+    const QString socketPath = srcRoot.filePath(QStringLiteral("srv.socket"));
+    QVERIFY(createUnixSocket(socketPath));
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{fifo, socketPath};
+
+    auto run = prepareWorker(12, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QCOMPARE(finishedSpy.count(), 1);
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 2);
+    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QVERIFY(results.at(0).detail.contains(QStringLiteral("FIFO"), Qt::CaseInsensitive));
+    QCOMPARE(results.at(1).status, FileOps::Status::Failed);
+    QVERIFY(results.at(1).detail.contains(QStringLiteral("socket"), Qt::CaseInsensitive));
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("pipe.fifo"))));
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("srv.socket"))));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::sourceRewrittenWithSameSizeAndMtimeKeepsBoth()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("same"));
+    QVERIFY(QDir().mkpath(srcDir));
+    const QString child = srcDir + QStringLiteral("/same.bin");
+    QByteArray payload(2 * 1024 * 1024 + 11, '\0');
+    for (int i = 0; i < payload.size(); ++i)
+        payload[i] = char(i % 251);
+    QVERIFY(writePayload(child, payload));
+    QVERIFY(writePayload(srcDir + QStringLiteral("/small.txt"), QByteArray("pequeno")));
+    struct stat before{};
+    QCOMPARE(::stat(QFile::encodeName(child).constData(), &before), 0);
+
+    QByteArray rewritten = payload;
+    rewritten[0] = 'Z';
+    rewritten[rewritten.size() - 1] = 'Y';
+    std::atomic<bool> rewroteOnce{false};
+    std::atomic<bool> rewriteOk{true};
+    setAfterChunkHookForTests([&] {
+        if (rewroteOnce.exchange(true))
+            return;
+        if (!writePayload(child, rewritten) || !restoreTimes(child, before))
+            rewriteOk.store(false);
+    });
+    const auto resetChunk = qScopeGuard([] { setAfterChunkHookForTests({}); });
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        ++publishes;
+        if (publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    bool removeCalled = false;
+    setRemoveSourceHookForTests([&removeCalled](const QString &) {
+        removeCalled = true;
+        return false;
+    });
+    const auto resetRemove = qScopeGuard([] { setRemoveSourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(13, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QVERIFY(rewriteOk.load());
+    QVERIFY(rewroteOnce.load());
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::PublishedSourceChanged);
+    QVERIFY(results.at(0).detail.contains(QStringLiteral("alterada"), Qt::CaseInsensitive));
+
+    struct stat after{};
+    QCOMPARE(::stat(QFile::encodeName(child).constData(), &after), 0);
+    QCOMPARE(after.st_size, before.st_size);
+    QCOMPARE(after.st_mtim.tv_sec, before.st_mtim.tv_sec);
+    QCOMPARE(after.st_mtim.tv_nsec, before.st_mtim.tv_nsec);
+    QCOMPARE(fileContents(child), rewritten);
+
+    const QString dstDir = dstRoot.filePath(QStringLiteral("same"));
+    const QByteArray copied = fileContents(dstDir + QStringLiteral("/same.bin"));
+    QCOMPARE(copied.size(), payload.size());
+    QVERIFY(copied.startsWith(payload.left(1024 * 1024)));
+    QVERIFY(copied != rewritten);
+    QCOMPARE(fileContents(dstDir + QStringLiteral("/small.txt")), QByteArray("pequeno"));
+    QVERIFY(!removeCalled);
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::folderGainsFileDuringCopyKeepsBoth()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("growing"));
+    QVERIFY(QDir().mkpath(srcDir));
+    QByteArray big(2 * 1024 * 1024 + 23, '\0');
+    for (int i = 0; i < big.size(); ++i)
+        big[i] = char(i % 251);
+    const QByteArray initial("inicial");
+    QVERIFY(writePayload(srcDir + QStringLiteral("/big.bin"), big));
+    QVERIFY(writePayload(srcDir + QStringLiteral("/initial.txt"), initial));
+
+    std::atomic<bool> addedOnce{false};
+    setAfterChunkHookForTests([&] {
+        if (addedOnce.exchange(true))
+            return;
+        writePayload(srcDir + QStringLiteral("/late.txt"), QByteArray("chegou-tarde"));
+    });
+    const auto resetChunk = qScopeGuard([] { setAfterChunkHookForTests({}); });
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        ++publishes;
+        if (publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    bool removeCalled = false;
+    setRemoveSourceHookForTests([&removeCalled](const QString &) {
+        removeCalled = true;
+        return false;
+    });
+    const auto resetRemove = qScopeGuard([] { setRemoveSourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(14, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QVERIFY(addedOnce.load());
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::PublishedSourceChanged);
+
+    const QString dstDir = dstRoot.filePath(QStringLiteral("growing"));
+    QCOMPARE(fileContents(dstDir + QStringLiteral("/big.bin")).size(), big.size());
+    QCOMPARE(fileContents(dstDir + QStringLiteral("/initial.txt")), initial);
+    QVERIFY(!QFileInfo::exists(dstDir + QStringLiteral("/late.txt")));
+    QVERIFY(QFileInfo::exists(srcDir + QStringLiteral("/late.txt")));
+    QCOMPARE(fileContents(srcDir + QStringLiteral("/big.bin")), big);
+    QVERIFY(!removeCalled);
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::exdevWithChangedSourceKeepsBoth()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("changed"));
+    QVERIFY(QDir().mkpath(srcDir));
+    const QByteArray payload("origem-preservada");
+    QVERIFY(writePayload(srcDir + QStringLiteral("/file.bin"), payload));
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        ++publishes;
+        if (publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    QStringList verified;
+    setVerifySourceHookForTests([&verified](const QString &path) {
+        verified << path;
+        return false;
+    });
+    const auto resetVerify = qScopeGuard([] { setVerifySourceHookForTests({}); });
+
+    bool removeCalled = false;
+    setRemoveSourceHookForTests([&removeCalled](const QString &) {
+        removeCalled = true;
+        return false;
+    });
+    const auto resetRemove = qScopeGuard([] { setRemoveSourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(15, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::PublishedSourceChanged);
+    QVERIFY(verified.contains(srcDir));
+    QCOMPARE(fileContents(srcDir + QStringLiteral("/file.bin")), payload);
+    QCOMPARE(fileContents(dstRoot.filePath(QStringLiteral("changed/file.bin"))), payload);
+    QVERIFY(!removeCalled);
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::removalFailureAfterPublishReportsExactMessage()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("keep-source"));
+    QVERIFY(QDir().mkpath(srcDir));
+    const QByteArray payload("copiado");
+    QVERIFY(writePayload(srcDir + QStringLiteral("/inside.bin"), payload));
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        ++publishes;
+        if (publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    int removeCalls = 0;
+    setRemoveSourceHookForTests([&removeCalls](const QString &) {
+        ++removeCalls;
+        return false;
+    });
+    const auto resetRemove = qScopeGuard([] { setRemoveSourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(16, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+    QCOMPARE(results.at(0).detail,
+             QStringLiteral("Cópia concluída, mas a origem não pôde ser removida por completo"));
+    QCOMPARE(removeCalls, 1);
+    QCOMPARE(fileContents(srcDir + QStringLiteral("/inside.bin")), payload);
+    QCOMPARE(fileContents(dstRoot.filePath(QStringLiteral("keep-source/inside.bin"))), payload);
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::samePathMoveIsNoOpAndFolderIntoItselfIsRejected()
+{
+    QTemporaryDir srcRoot;
+    QVERIFY(srcRoot.isValid());
+
+    const QString noop = srcRoot.filePath(QStringLiteral("noop.bin"));
+    const QByteArray payload("inalterado");
+    QVERIFY(writePayload(noop, payload));
+
+    int publishes = 0;
+    int chunks = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *) {
+        ++publishes;
+        return true;
+    });
+    setAfterChunkHookForTests([&chunks] { ++chunks; });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+    const auto resetChunk = qScopeGuard([] { setAfterChunkHookForTests({}); });
+
+    FileOps::Request same;
+    same.kind = FileOps::Kind::Move;
+    same.destinationDir = srcRoot.path();
+    same.sources = QStringList{noop};
+
+    auto sameRun = prepareWorker(17, same);
+    QSignalSpy finishedSpy(sameRun->worker, &BatchWorker::finished);
+    startWorker(*sameRun);
+    QVERIFY(finishedSpy.wait(10000));
+    sameRun->thread.quit();
+    sameRun->thread.wait(5000);
+
+    auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::NoOp);
+    QCOMPARE(publishes, 0);
+    QCOMPARE(chunks, 0);
+    QCOMPARE(fileContents(noop), payload);
+
+    setPublishHookForTests({});
+    setAfterChunkHookForTests({});
+    publishes = 0;
+    chunks = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *) {
+        ++publishes;
+        return true;
+    });
+    setAfterChunkHookForTests([&chunks] { ++chunks; });
+
+    const QString outer = srcRoot.filePath(QStringLiteral("outer"));
+    QVERIFY(QDir().mkpath(outer + QStringLiteral("/child")));
+    QVERIFY(writePayload(outer + QStringLiteral("/child/file.txt"), QByteArray("filho")));
+
+    FileOps::Request inside;
+    inside.kind = FileOps::Kind::Move;
+    inside.destinationDir = outer;
+    inside.sources = QStringList{outer};
+
+    auto insideRun = prepareWorker(18, inside);
+    QSignalSpy insideSpy(insideRun->worker, &BatchWorker::finished);
+    startWorker(*insideRun);
+    QVERIFY(insideSpy.wait(10000));
+    insideRun->thread.quit();
+    insideRun->thread.wait(5000);
+
+    results = insideSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QVERIFY(results.at(0).detail.contains(QStringLiteral("si"), Qt::CaseInsensitive));
+    QCOMPARE(publishes, 0);
+    QCOMPARE(chunks, 0);
+    QVERIFY(!QFileInfo::exists(outer + QStringLiteral("/outer")));
+    QCOMPARE(fileContents(outer + QStringLiteral("/child/file.txt")), QByteArray("filho"));
+    QVERIFY(!hasLeftoverTemp(srcRoot.path()));
 }
 
 QTEST_MAIN(OperationsTest)
