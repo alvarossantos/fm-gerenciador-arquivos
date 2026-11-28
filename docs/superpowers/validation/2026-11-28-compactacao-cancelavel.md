@@ -19,12 +19,21 @@ fake restauram o `PATH` com `QScopeGuard`.
 | `cd build-debug && QT_QPA_PLATFORM=offscreen timeout 180s ./filetab_test compressCollisionDuringRunPreservesExistingFile -v2` | `Totals: 3 passed, 0 failed, 0 skipped` (1134 ms) |
 | `cmake --build build-debug -j4 && (cd build-debug && QT_QPA_PLATFORM=offscreen timeout 180s ctest -R filetab_test --output-on-failure)` | `1/1 Test #3: filetab_test ... Passed` (6,11 s) |
 | `cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON && cmake --build build-release -j4 > /tmp/fm7-release-build.log 2>&1; grep -c 'warning:' /tmp/fm7-release-build.log` | build exit 0; **`0` avisos** |
-| `QT_QPA_PLATFORM=offscreen timeout 180s ctest --test-dir build-release --output-on-failure` | **6/6 alvos**, `100% tests passed`, 8,71 s |
-| `cd build-release && QT_QPA_PLATFORM=offscreen timeout 180s ./filetab_test -v2` | `Totals: 76 passed, 0 failed, 0 skipped` (5636 ms): 74 casos efetivos + `initTestCase`/`cleanupTestCase` |
+| `QT_QPA_PLATFORM=offscreen timeout 180s ctest --test-dir build-release --output-on-failure` | **6/6 alvos**, `100% tests passed`, 9,23 s |
+| `cd build-release && QT_QPA_PLATFORM=offscreen timeout 180s ./filetab_test` | `Totals: 80 passed, 0 failed, 0 skipped` (5928 ms), após o feedback do PR #22 |
 | `git diff --check` | exit 0, saída vazia |
 
-Contagem adicional: 9 execuções de `FileTabTest::compress*` passaram (7 slots
-simples + 2 linhas de dados de `compressRoundTripsZipAndTarZst`) e 5 execuções
+Feedback do PR #22 (RED → GREEN; detalhes no relatório interno
+`pr22-feedback-report.md` do ledger da Issue #7, fora do repositório):
+
+| Teste | RED | GREEN |
+|---|---|---|
+| `closingTabAfterCompletedCompressionDoesNotDeleteReusedTemporaryPath` | arquivo recriado no caminho do temporário era apagado ao fechar a aba | sobrevive com `sobrevivente\n` |
+| `closingTabAfterCompletedExtractionDoesNotDeleteReusedScratchPath` | diretório recriado no caminho do scratch era apagado | sobrevive com o sentinel |
+| `compressPublishFailureReportsChmodError` | status era `Criado: pacote.zip` apesar de `chmod` falhar | `Não foi possível publicar o pacote: Permissão negada`, sem pacote e sem temporário |
+
+Contagem adicional: 10 execuções de `FileTabTest::compress*` passaram (8 slots
+simples + 2 linhas de dados de `compressRoundTripsZipAndTarZst`) e 7 execuções
 de `FileTabTest::closingTab*`. Nenhum teste foi pulado (`QSKIP`); se o
 `bsdtar` real não oferecesse um formato, o teste chamaria `QFAIL` com o status
 recebido, sem impedir a linha seguinte.
@@ -42,12 +51,18 @@ recebido, sem impedir a linha seguinte.
 | Ida e volta **ZIP** | `compressRoundTripsZipAndTarZst(zip)` | `bsdtar` real grava `pacote.zip` como arquivo regular (`isFile() && !isSymLink()`), sem temporário; extração pelo menu `Extrair em pasta própria` devolve `alpha.txt` (`conteúdo\n`) e `-inicio.txt` (`hífen\n`) byte a byte |
 | Ida e volta **TAR.ZST** | `compressRoundTripsZipAndTarZst(tar.zst)` | Mesmas verificações com `pacote.tar.zst`; pacote publicado, temporário limpo e os dois arquivos extraídos idênticos aos originais |
 | Entradas protegidas (cobertura colateral das tasks 1–2) | `compressRejectsIncompatibleSuffix`, `compressPassesLeadingDashAfterDoubleDash` | `zip` + `pacote.tar.zst` gera aviso de sufixo e nenhum processo; `-inicio.txt` chega ao backend logo após `--` |
+| Guarda de fechamento desarmada após conclusão (feedback do PR #22) | `closingTabAfterCompletedCompressionDoesNotDeleteReusedTemporaryPath`, `closingTabAfterCompletedExtractionDoesNotDeleteReusedScratchPath` | Operação concluída, caminho temporário recriado com novo conteúdo e aba fechada: arquivo/diretório e bytes sobrevivem; testes de preservação no timeout continuam verdes |
+| Permissão derivada da máscara sem alterá-la e falha de `chmod` (feedback do PR #22) | `compressPublishFailureReportsChmodError`, `compressRoundTripsZipAndTarZst` | Máscara lida de `/proc/self/status` sem `umask(0)`; `chmod` com retorno verificado — falha aborta a publicação com `strerror(errno)`; modo publicado conferido nas duas linhas de ida e volta |
 
 ## Limitações e validação manual pendente
 
 Automatizado com fake (não com `bsdtar` real): cancelamento, falha do backend,
 colisão antes/durante e fechamento da aba. O backend real cobre a ida e volta
-nos dois formatos, incluindo nome com hífen inicial.
+nos dois formatos, incluindo nome com hífen inicial. A ausência de chamada a
+`umask()` no caminho de publicação é verificada por leitura de código: `umask`
+não tem getter e a janela antiga era curta demais para observação confiável sem
+instrumentação. O hook de `chmod` usado no teste de falha é somente de teste e
+não existe no binário `fm`.
 
 Depende de desktop real (Wayland/Ryoku), com janelas e interação humana:
 
