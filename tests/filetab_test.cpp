@@ -462,6 +462,8 @@ private slots:
     void closingTabDuringCompressionSuppressesPublish();
     void closingTabStopsCompressionBeforeCleanup();
     void closingTabKeepsTemporaryArchiveWhenProcessDoesNotStop();
+    void closingTabAfterCompletedCompressionDoesNotDeleteReusedTemporaryPath();
+    void closingTabAfterCompletedExtractionDoesNotDeleteReusedScratchPath();
     void zoomChangesIconAndGridSize();
     void zoomClampsAndSurvivesModeSwitch();
     void gridLegendsReserveCellHeightAtBothZooms();
@@ -3106,6 +3108,91 @@ void FileTabTest::closingTabKeepsTemporaryArchiveWhenProcessDoesNotStop()
                             .arg(status, preserved)));
     QVERIFY2(QDir(root).entryList({QStringLiteral("*.zip")}, QDir::Files).isEmpty(),
              "nenhum pacote deve ser publicado quando o processo não parou");
+}
+
+void FileTabTest::closingTabAfterCompletedCompressionDoesNotDeleteReusedTemporaryPath()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString root = QDir(dir.path()).filePath(QStringLiteral("root"));
+    QVERIFY(QDir().mkpath(root));
+    QFile src(QDir(root).filePath(QStringLiteral("alpha.txt")));
+    QVERIFY(src.open(QIODevice::WriteOnly));
+    src.write("alpha\n");
+    src.close();
+
+    const QString bin = QDir(dir.path()).filePath(QStringLiteral("bin"));
+    installFakeBsdtar(bin, QStringLiteral("ok"));
+    const QByteArray oldPath = qgetenv("PATH");
+    qputenv("PATH", bin.toUtf8() + QByteArray(":") + oldPath);
+    QScopeGuard restorePath([oldPath] { qputenv("PATH", oldPath); });
+
+    auto *tab = new FileTab(root);
+    tab->show();
+    QVERIFY(QTest::qWaitForWindowExposed(tab));
+    auto *view = tab->findChild<QTreeView *>();
+    QVERIFY(view);
+    QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, QStringLiteral("alpha.txt")).isValid(), 3000);
+    triggerCompress(view, QStringLiteral("alpha.txt"), QStringLiteral("pacote.zip"));
+    QTRY_COMPARE_WITH_TIMEOUT(tempArchives(root).size(), 1, 3000);
+    const QString tempPath = QDir(root).filePath(tempArchives(root).constFirst());
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(QDir(root).filePath(QStringLiteral("pacote.zip")))
+                                  && !QFileInfo::exists(tempPath), 5000);
+
+    QFile reused(tempPath);
+    QVERIFY(reused.open(QIODevice::WriteOnly));
+    reused.write("sobrevivente\n");
+    reused.close();
+
+    delete tab;
+
+    QVERIFY2(QFileInfo::exists(tempPath),
+             "fechar a aba não pode apagar arquivo que voltou a ocupar o caminho do temporário");
+    QCOMPARE(fileContents(tempPath), QByteArray("sobrevivente\n"));
+}
+
+void FileTabTest::closingTabAfterCompletedExtractionDoesNotDeleteReusedScratchPath()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString root = QDir(dir.path()).filePath(QStringLiteral("root"));
+    QVERIFY(QDir().mkpath(root));
+    QFile archive(QDir(root).filePath(QStringLiteral("arquivo.zip")));
+    QVERIFY(archive.open(QIODevice::WriteOnly));
+    archive.write("fake");
+    archive.close();
+
+    const QString bin = QDir(dir.path()).filePath(QStringLiteral("bin"));
+    installFakeBsdtar(bin, QStringLiteral("ok"));
+    const QByteArray oldPath = qgetenv("PATH");
+    qputenv("PATH", bin.toUtf8() + QByteArray(":") + oldPath);
+    QScopeGuard restorePath([oldPath] { qputenv("PATH", oldPath); });
+
+    auto *tab = new FileTab(root);
+    tab->show();
+    QVERIFY(QTest::qWaitForWindowExposed(tab));
+    auto *view = tab->findChild<QTreeView *>();
+    QVERIFY(view);
+    QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, QStringLiteral("arquivo.zip")).isValid(), 3000);
+    triggerOnRow(view, findRowNamed(view, QStringLiteral("arquivo.zip")),
+                 QStringLiteral("Extrair em pasta própria"));
+    QTRY_COMPARE_WITH_TIMEOUT(scratchDirs(root).size(), 1, 3000);
+    const QString scratchPath = QDir(root).filePath(scratchDirs(root).constFirst());
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(QDir(root).filePath(QStringLiteral("arquivo/parcial.txt")))
+                                  && !QFileInfo::exists(scratchPath), 5000);
+
+    QVERIFY(QDir().mkpath(QDir(scratchPath).filePath(QStringLiteral("reutilizada"))));
+    QFile sentinel(QDir(scratchPath).filePath(QStringLiteral("reutilizada/sentinel.txt")));
+    QVERIFY(sentinel.open(QIODevice::WriteOnly));
+    sentinel.write("sobrevivente\n");
+    sentinel.close();
+
+    delete tab;
+
+    QVERIFY2(QFileInfo::exists(QDir(scratchPath).filePath(QStringLiteral("reutilizada/sentinel.txt"))),
+             "fechar a aba não pode apagar diretório que voltou a ocupar o caminho do temporário");
+    QCOMPARE(fileContents(QDir(scratchPath).filePath(QStringLiteral("reutilizada/sentinel.txt"))),
+             QByteArray("sobrevivente\n"));
 }
 
 void FileTabTest::zoomChangesIconAndGridSize()

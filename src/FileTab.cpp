@@ -1708,7 +1708,14 @@ void FileTab::compress(const QStringList &paths)
 
     auto keepScratch = std::make_shared<bool>(false);
     const auto canceled = std::make_shared<bool>(false);
-    const auto removeScratch = [temp] { QFile::remove(temp); };
+    // A guarda de fechamento só vale enquanto o caminho temporário pertence a
+    // esta operação: cleanup() a desarma ao concluir, para não apagar arquivo
+    // que outra operação voltar a criar no mesmo caminho antes do fechamento.
+    const auto guardArmed = std::make_shared<bool>(true);
+    const auto removeScratch = [temp, guardArmed] {
+        *guardArmed = false;
+        QFile::remove(temp);
+    };
     const QPointer<FileTab> self = this;
     auto *progress = new QProgressDialog(this);
     progress->setWindowTitle(tr("Compactar"));
@@ -1747,7 +1754,10 @@ void FileTab::compress(const QStringList &paths)
     QProcess *proc = runBsdtar(args, tr("Criado: %1").arg(name), progress, {}, publish,
                                keepScratch, BsdtarOperation::Compress, removeScratch, canceled);
     const QPointer<QProcess> procGuard = proc;
-    m_shutdownGuards.push_back([this, procGuard, removeScratch, keepScratch, canceled, temp] {
+    m_shutdownGuards.push_back([this, procGuard, removeScratch, keepScratch, canceled, temp, guardArmed] {
+        if (!*guardArmed)
+            return;
+        *guardArmed = false;
         *canceled = true;
         bool stopped = !procGuard || procGuard->state() == QProcess::NotRunning;
         if (!stopped) {
@@ -1782,6 +1792,11 @@ void FileTab::extract(const QString &archive, bool intoFolder)
     const QString scratch = tmp.path();
     auto keepScratch = std::make_shared<bool>(false);
     const auto canceled = std::make_shared<bool>(false);
+    const auto guardArmed = std::make_shared<bool>(true);
+    const auto removeScratch = [scratch, guardArmed] {
+        *guardArmed = false;
+        QDir(scratch).removeRecursively();
+    };
     const QPointer<FileTab> self = this;
 
     auto *progress = new QProgressDialog(this);
@@ -1849,9 +1864,13 @@ void FileTab::extract(const QString &archive, bool intoFolder)
 
     // bsdtar, por padrão, recusa caminhos absolutos e “..” (proteção contra zip-slip).
     QProcess *proc = runBsdtar({"-x", "-f", archive, "-C", scratch}, tr("Extraído em %1").arg(dest),
-                               progress, scratch, publish, keepScratch, BsdtarOperation::Extract, {}, canceled);
+                               progress, scratch, publish, keepScratch, BsdtarOperation::Extract,
+                               removeScratch, canceled);
     const QPointer<QProcess> procGuard = proc;
-    m_shutdownGuards.push_back([this, procGuard, scratch, keepScratch, canceled] {
+    m_shutdownGuards.push_back([this, procGuard, removeScratch, keepScratch, canceled, scratch, guardArmed] {
+        if (!*guardArmed)
+            return;
+        *guardArmed = false;
         *canceled = true;
         bool stopped = !procGuard || procGuard->state() == QProcess::NotRunning;
         if (!stopped) {
@@ -1863,7 +1882,7 @@ void FileTab::extract(const QString &archive, bool intoFolder)
             *keepScratch = true;
             m_shutdownStatuses << tr("Processo não terminou; temporário preservado em %1").arg(scratch);
         } else if (!(keepScratch && *keepScratch)) {
-            QDir(scratch).removeRecursively();
+            removeScratch();
         }
     });
 }
