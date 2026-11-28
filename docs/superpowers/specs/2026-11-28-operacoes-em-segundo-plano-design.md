@@ -98,11 +98,15 @@ corrigida na Issue #7.
   cada lote recebe um id, um worker `QObject` em `QThread` própria e um bloco de
   estado compartilhado. A `MainWindow` destrói os workers no fechamento da
   janela, não no fechamento de aba.
-- Fechamento da `MainWindow`: cancelar todos os lotes (inclusive os aguardando
-  decisão, acordando a `QWaitCondition`) e esperar até 2 s pelas threads. Com
-  término confirmado, limpar os temporários; se alguma thread não parar,
-  preservar o temporário e avisar o caminho — mesma política da Issue #7.
-  Decisão do autor do spec, derivada do padrão já entregue no projeto.
+- Fechamento da `MainWindow`: `closeEvent` cancela todos os lotes (inclusive os
+  aguardando decisão, acordando a `QWaitCondition`) e entra em encerramento
+  assíncrono, sem destruir gerente, worker nem estado do lote enquanto houver
+  thread ativa. O fechamento é adiado; após 2 s sem término, o painel/status
+  informa que ainda há operações encerrando. Quando todas as threads terminarem,
+  o gerente limpa os temporários cujo término foi confirmado e preserva os que
+  não puderam ser confirmados, com aviso de caminho (política da Issue #7); só
+  então a janela fecha. Janela e gerente ficam vivos até as threads terminarem —
+  saída forçada pelo usuário é a última saída.
 - Painel: `QDockWidget` na área inferior, com ação de exibição no menu
   `Visualização`; aparece ao iniciar o primeiro lote. Cada linha mostra
   operação, destino capturado, `itens concluídos/total`, bytes quando houver
@@ -132,8 +136,12 @@ corrigida na Issue #7.
   destino via link) é `sem efeito`: sem cópia, sem remoção, sem conflito.
 - Copiar ou mover pasta para dentro dela mesma é recusado antes de criar
   temporário, comparando caminhos canônicos da origem e do destino.
-- Link simbólico é copiado como link (`readlink` + criação de link), sem
-  percorrer o alvo; a publicação atômica vale também para ele.
+- Link simbólico é copiado com o texto exato de `readlink()`, inclusive relativo
+  ou quebrado, recriado com `symlink()` sem resolver nem normalizar o alvo; a
+  publicação atômica vale também para ele.
+- Entrada que não seja arquivo regular, pasta ou link (FIFO, socket,
+  dispositivo) é recusada por item com erro explícito, sem abrir nem ler a
+  entrada — o worker não pode bloquear nela.
 
 ### Cópia e publicação por item
 
@@ -162,6 +170,11 @@ corrigida na Issue #7.
   registrada no resumo, sem invalidar o conteúdo). Não preservar `atime` nem
   timestamps de diretórios. Decisão do autor do spec. Pasta é copiada por
   completo para um diretório temporário e só então publicada com o nome final.
+- Permissões finais de diretório são aplicadas por último, dos filhos para o
+  pai: o temporário permanece gravável durante a cópia e recebe a permissão da
+  origem só depois que todos os descendentes foram copiados, o que permite
+  copiar pastas de origem somente leitura. Falha ao aplicar a permissão final
+  falha o item. Decisão do autor do spec, pedida pelo solicitante.
 - `EINVAL`, `ENOSYS`, `EOPNOTSUPP` ou outro erro de `renameat2`: falha clara,
   destino preservado, sem fallback permissivo. `EEXIST` fora do nome escolhido
   volta para a política de conflito do item.
@@ -183,6 +196,22 @@ corrigida na Issue #7.
   diferenciar no resumo remoção totalmente falha de remoção parcial de pasta
   (pelo menos um descendente removido).
 
+### Verificação da origem antes de remover
+
+- Em movimentação entre unidades, antes de qualquer remoção o worker compara a
+  origem com o estado capturado no início daquele item: `(device, inode)`, tipo,
+  tamanho, `mtime`, digest dos bytes efetivamente copiados e, para pastas, o
+  conjunto de caminhos relativos com tipo/tamanho/`mtime`/digest e o texto de
+  cada link. Novamente na origem, são conferidos identidade, metadados e digest.
+  Substituição, modificação de conteúdo, entrada acrescentada ou removida e
+  link alterado impedem a remoção: destino publicado e origem permanecem, item
+  marcado `publicado com origem alterada`, com o motivo no resumo.
+- Isso não se confunde com falha de remoção: com a origem íntegra e
+  `removePath()` falhando, vale a mensagem exata **“Cópia concluída, mas a
+  origem não pôde ser removida por completo”**.
+- A verificação ocorre depois da publicação e antes da remoção; só depois dela
+  o cancelamento do restante do lote é atendido.
+
 ### Área de transferência
 
 - Para lotes de movimentação, capturar ao início os urls e os marcadores de
@@ -190,12 +219,19 @@ corrigida na Issue #7.
   recorte, reconstruí-lo sem os urls dos itens movidos com sucesso; urls de
   pulados, falhos, cancelados e sem efeito permanecem. Se o conteúdo mudou
   (outro recorte ou cópia feita depois), não tocar na área de transferência.
-- “Exatamente esse recorte” é igualdade de urls e marcadores, não identidade do
-  objeto `QMimeData`: outra instância com o mesmo recorte continua sendo o
-  mesmo lote; uma recópia idêntica feita durante o lote é indistinguível e é
-  tratada como o mesmo recorte (decisão do autor do spec, registrada como
-  limitação). Conteúdo diferente — inclusive uma cópia feita depois — não é
-  alterado.
+- “Exatamente esse recorte” usa duas condições: geração da área de transferência
+  da janela e igualdade de urls/marcadores. O gerente incrementa a geração a
+  cada sinal `QClipboard::changed` observado; o lote captura geração e conteúdo
+  no início e só reescreve a área se ambos forem iguais ao fim. Uma cópia ou
+  recorte idêntico feito durante o lote e observado por `changed` incrementa a
+  geração e é preservado — a escolha posterior do usuário vence a limpeza do
+  lote. Conteúdo diferente também não é alterado.
+- O gerente mantém um conjunto de origens reivindicadas por lotes de
+  movimentação ativos. Se um segundo lote de movimentação incluir origem já
+  reivindicada, esses itens são marcados `pulado` com o motivo “Origem já em
+  outro lote de movimentação”: sem segunda cópia, sem segunda remoção e sem
+  segundo dono da área de transferência. A reivindicação é liberada ao fim do
+  lote; lotes de cópia não reivindicam origem.
 
 ## Verificação
 
@@ -204,8 +240,10 @@ corrigida na Issue #7.
   `ctest --test-dir build-release -V` com os 6 alvos atuais e o novo alvo de
   operações verdes.
 - Hooks de teste injetáveis para tornar determinísticos: pausa entre blocos de
-  cópia, publicação, decisão de conflito e remoção da origem. Sem relógio nem
-  sleep longo; nenhum teste pode depender de thread timing solto.
+  cópia, publicação, verificação da origem, remoção da origem, decisão de
+  conflito, mudança observada na área de transferência e `EXDEV` injetado na
+  renomeação. Sem relógio nem sleep longo; nenhum teste pode depender de thread
+  timing solto.
 - Cenários obrigatórios em pasta descartável, com bytes e inventário conferidos:
   1. **Lote misto:** um item concluído, um conflito pulado (arquivo) e um item
      cancelado no meio da cópia; resumo por item, inclusive após trocar de aba.
@@ -221,14 +259,26 @@ corrigida na Issue #7.
      deixando origem e destino em conflito intactos.
   6. **Movimento entre unidades:** origem removida só após a publicação; falha
      de remoção depois da publicação mantém a cópia completa no destino e
-     informa a mensagem exata; pasta com remoção parcial sinalizada no resumo. Automatizado com origem em `QTemporaryDir` e destino em
-`/dev/shm` quando `QStorageInfo` confirmar dispositivos diferentes; sem segundo
-filesystem disponível o teste chama `QFAIL`, nunca `QSKIP`. Decisão do autor do
-spec: o cenário está no aceite e não pode depender de desktop.
+     informa a mensagem exata; pasta com remoção parcial sinalizada no resumo.
+      A suíte padrão injeta `EXDEV` na renomeação e confere a
+      ordem publicar → verificar origem → remover; roda em qualquer ambiente. A
+      ida e volta real entre dois filesystems é verificação de aceite separada,
+      com origem em `QTemporaryDir` e destino em `/dev/shm` quando `QStorageInfo`
+      confirmar dispositivos diferentes; ausente ou no mesmo volume, registrar
+      pendência em `docs/superpowers/validation/`, sem `QSKIP` na suíte padrão.
   7. **Links e limites:** link copiado como link, pasta para dentro de si
      recusada inclusive por destino via link, mesmo caminho sem efeito.
   8. **Área de transferência:** só itens movidos com sucesso saem do recorte;
      itens pulados permanecem; conteúdo copiado depois não é alterado.
+   9. **Integridade da origem:** substituição de arquivo e arquivo acrescentado
+      à pasta durante a cópia, com hooks determinísticos; origem e destino
+      publicado permanecem e o motivo aparece no resumo.
+  10. **Entradas e permissões:** FIFO/socket recusados por item sem bloqueio;
+      link relativo e quebrado copiados com texto idêntico; pasta somente
+      leitura copiada com a permissão final aplicada depois dos filhos.
+  11. **Concorrência:** dois lotes de movimentação com a mesma origem — o
+      segundo marca o item como pulado; recópia idêntica observada por
+      `QClipboard::changed` preserva o recorte do usuário.
 - Registrar em `docs/superpowers/validation/` o que foi automatizado e o que
   depende de desktop real.
 
