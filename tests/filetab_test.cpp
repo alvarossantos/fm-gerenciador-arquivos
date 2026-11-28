@@ -447,6 +447,7 @@ private slots:
     void compressCollisionBeforeStartPreservesExistingFile();
     void compressCollisionDuringRunPreservesExistingFile();
     void compressPublishFailureReportsErrno();
+    void compressPublishFailureReportsChmodError();
     void compressRoundTripsZipAndTarZst_data();
     void compressRoundTripsZipAndTarZst();
     void extractionCancelRemovesTemporaryFolder();
@@ -2452,6 +2453,47 @@ void FileTabTest::compressPublishFailureReportsErrno()
     QVERIFY2(!QFileInfo::exists(QDir(root).filePath(QStringLiteral("pacote.zip"))),
              "falha de publicação não pode criar o pacote final");
     QVERIFY2(tempArchives(root).isEmpty(), "falha de publicação deve limpar o temporário");
+}
+
+void FileTabTest::compressPublishFailureReportsChmodError()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString root = QDir(dir.path()).filePath(QStringLiteral("root"));
+    QVERIFY(QDir().mkpath(root));
+    QFile src(QDir(root).filePath(QStringLiteral("alpha.txt")));
+    QVERIFY(src.open(QIODevice::WriteOnly));
+    src.write("alpha\n");
+    src.close();
+
+    const QString bin = QDir(dir.path()).filePath(QStringLiteral("bin"));
+    installFakeBsdtar(bin, QStringLiteral("ok"));
+    const QByteArray oldPath = qgetenv("PATH");
+    qputenv("PATH", bin.toUtf8() + QByteArray(":") + oldPath);
+    QScopeGuard restorePath([oldPath] { qputenv("PATH", oldPath); });
+
+    setChmodHookForTests([](const char *, unsigned int) {
+        errno = EACCES;
+        return -1;
+    });
+    QScopeGuard clearHook([] { setChmodHookForTests({}); });
+
+    QString status;
+    FileTab tab(root);
+    QObject::connect(&tab, &FileTab::statusMessage, &tab, [&status](const QString &s) { status = s; });
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    auto *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, QStringLiteral("alpha.txt")).isValid(), 3000);
+    triggerCompress(view, QStringLiteral("alpha.txt"), QStringLiteral("pacote.zip"));
+
+    const QString expected = QStringLiteral("Não foi possível publicar o pacote: ")
+                             + QString::fromLocal8Bit(std::strerror(EACCES));
+    QTRY_COMPARE_WITH_TIMEOUT(status, expected, 5000);
+    QVERIFY2(!QFileInfo::exists(QDir(root).filePath(QStringLiteral("pacote.zip"))),
+             "falha de chmod não pode publicar o pacote");
+    QVERIFY2(tempArchives(root).isEmpty(), "falha de chmod deve limpar o temporário");
 }
 
 void FileTabTest::compressCollisionDuringRunPreservesExistingFile()

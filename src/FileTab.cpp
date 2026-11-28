@@ -180,6 +180,34 @@ static QString suffixForFormat(const QString &fmt)
 }
 
 RenameNoReplaceHook renameNoReplaceHook;
+ChmodHook chmodHook;
+
+static int applyChmod(const char *path, mode_t mode)
+{
+    return chmodHook ? chmodHook(path, mode) : ::chmod(path, mode);
+}
+
+// A máscara do processo não tem getter: umask(0) alteraria todos os arquivos
+// criados por outras threads nessa janela. /proc expõe o valor em leitura.
+static bool processUmask(mode_t &mask)
+{
+    QFile status(QStringLiteral("/proc/self/status"));
+    // Procfs informa tamanho 0: atEnd() encerraria antes de qualquer leitura.
+    if (!status.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray content = status.readAll();
+    for (const QByteArray &line : content.split('\n')) {
+        if (!line.startsWith("Umask:"))
+            continue;
+        bool ok = false;
+        const uint value = line.mid(6).trimmed().toUInt(&ok, 8);
+        if (!ok)
+            return false;
+        mask = mode_t(value);
+        return true;
+    }
+    return false;
+}
 
 static bool renameNoReplace(const QString &from, const QString &to, int *errorCode)
 {
@@ -368,6 +396,11 @@ void setProcessStopHookForTests(ProcessStopHook hook)
 void setRenameNoReplaceHookForTests(RenameNoReplaceHook hook)
 {
     renameNoReplaceHook = std::move(hook);
+}
+
+void setChmodHookForTests(ChmodHook hook)
+{
+    chmodHook = std::move(hook);
 }
 
 void setPlacesForTests(const QStringList &paths)
@@ -1730,9 +1763,19 @@ void FileTab::compress(const QStringList &paths)
     std::function<bool()> publish = [temp, finalPath, self] {
         // O temporário nasce 0600; restaure o modo derivado do umask antes de
         // mover o inode, para o pacote publicado não herdar a permissão interna.
-        const mode_t oldMask = ::umask(0);
-        ::umask(oldMask);
-        ::chmod(QFile::encodeName(temp).constData(), mode_t(0666 & ~oldMask));
+        mode_t mask = 0;
+        if (!processUmask(mask)) {
+            if (self)
+                emit self->statusMessage(tr("Não foi possível publicar o pacote: não foi possível ler a máscara de permissões"));
+            return false;
+        }
+        if (applyChmod(QFile::encodeName(temp).constData(), mode_t(0666 & ~mask)) != 0) {
+            const int chmodError = errno;
+            if (self)
+                emit self->statusMessage(tr("Não foi possível publicar o pacote: %1")
+                                             .arg(QString::fromLocal8Bit(std::strerror(chmodError))));
+            return false;
+        }
         int errorCode = 0;
         const bool renamed = renameNoReplace(temp, finalPath, &errorCode);
         if (!renamed && self) {

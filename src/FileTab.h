@@ -34,6 +34,8 @@ using ProcessStopHook = std::function<void(QProcess *)>;
 void setProcessStopHookForTests(ProcessStopHook hook);
 using RenameNoReplaceHook = std::function<bool(const QString &, const QString &, int *)>;
 void setRenameNoReplaceHookForTests(RenameNoReplaceHook hook);
+using ChmodHook = std::function<int(const char *, unsigned int)>;
+void setChmodHookForTests(ChmodHook hook);
 void setPlacesForTests(const QStringList &paths);
 void setTemplatesDirForTests(const QString &dir);
 using ContextMenuHook = std::function<void(QMenu *, const QStringList &)>;
