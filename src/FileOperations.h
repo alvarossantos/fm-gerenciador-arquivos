@@ -1,0 +1,111 @@
+#pragma once
+
+#include <QMetaType>
+#include <QMutex>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+#include <QWaitCondition>
+
+#include <atomic>
+#include <functional>
+#include <memory>
+
+class QMutex;
+
+namespace FileOps {
+
+enum class Kind {
+    Copy,
+    Move,
+};
+
+enum class Status {
+    Done,
+    Failed,
+    Canceled,
+    Skipped,
+    NoOp,
+    PublishedSourceChanged,
+};
+
+struct Request {
+    Kind kind = Kind::Copy;
+    QString destinationDir;
+    QStringList sources;
+};
+
+struct Result {
+    QString source;
+    QString destination;
+    Status status = Status::Failed;
+    QString detail;
+    qint64 bytes = 0;
+};
+
+} // namespace FileOps
+
+enum class ConflictChoice {
+    None,
+    Skip,
+    KeepBoth,
+};
+
+struct BatchState {
+    mutable QMutex mutex;
+    QWaitCondition condition;
+    bool cancelRequested = false;
+    ConflictChoice decision = ConflictChoice::None;
+    bool decisionReady = false;
+    bool applyToRest = false;
+    int requestSerial = 0;
+};
+
+Q_DECLARE_METATYPE(FileOps::Request)
+Q_DECLARE_METATYPE(FileOps::Result)
+Q_DECLARE_METATYPE(FileOps::Status)
+Q_DECLARE_METATYPE(QVector<FileOps::Result>)
+
+class BatchWorker : public QObject
+{
+    Q_OBJECT
+public:
+    BatchWorker(quint64 id, const FileOps::Request &request, std::shared_ptr<BatchState> state,
+                QObject *parent = nullptr);
+
+public slots:
+    void run();
+
+signals:
+    void started(quint64 id);
+    void progress(quint64 id, int percent, qint64 done, qint64 total);
+    void conflict(quint64 id, QString source, QString destination);
+    void itemDone(quint64 id, FileOps::Result result);
+    void finished(quint64 id, QVector<FileOps::Result> results);
+
+private:
+    FileOps::Result processItem(const QString &source, qint64 &doneBytes, qint64 totalBytes);
+    FileOps::Result copyFileItem(const QString &source, const QString &destination,
+                                 qint64 &doneBytes, qint64 totalBytes);
+    FileOps::Result moveItem(const QString &source, const QString &destination,
+                             qint64 &doneBytes, qint64 totalBytes);
+
+    bool isCanceled() const;
+    void emitProgress(qint64 doneBytes, qint64 totalBytes);
+
+    quint64 m_id = 0;
+    FileOps::Request m_request;
+    std::shared_ptr<BatchState> m_state;
+};
+
+namespace FileOps {
+void requestCancel(const std::shared_ptr<BatchState> &state);
+void answerConflict(const std::shared_ptr<BatchState> &state, ConflictChoice choice, bool applyToRest);
+} // namespace FileOps
+
+void setAfterChunkHookForTests(std::function<void()> hook);
+void setPublishHookForTests(std::function<bool(const QString &, const QString &, int *)> hook);
+void setVerifySourceHookForTests(std::function<bool(const QString &)> hook);
+void setRemoveSourceHookForTests(std::function<bool(const QString &)> hook);
+void setConflictPendingHookForTests(std::function<void()> hook);
