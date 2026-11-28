@@ -27,6 +27,8 @@ QString statusText(FileOps::Status status)
         return QStringLiteral("sem efeito");
     case FileOps::Status::PublishedSourceChanged:
         return QStringLiteral("publicado com a origem alterada");
+    case FileOps::Status::SourceRemovalIncomplete:
+        return QStringLiteral("publicado com remoção incompleta");
     }
     return QStringLiteral("falhou");
 }

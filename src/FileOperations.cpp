@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QRandomGenerator>
@@ -74,7 +75,18 @@ bool publishRename(const QString &from, const QString &to, int *errorCode)
     return rc == 0;
 }
 
-QString makeTempPath(const QString &dir, const QString &baseName, QString *error)
+struct StagingArea {
+    QString dir;   // diretório privado .fm-op-*, na unidade de destino
+    QString entry; // entrada criada dentro da área privada; de onde sai a publicação
+    dev_t dirDevice = 0;
+    ino_t dirInode = 0;
+    dev_t entryDevice = 0;
+    ino_t entryInode = 0;
+    mode_t entryType = 0;
+    bool entryCreated = false;
+};
+
+bool makeStagingArea(const QString &dir, const QString &baseName, StagingArea *area, QString *error)
 {
     for (int i = 0; i < 200; ++i) {
         const quint32 rnd = QRandomGenerator::global()->generate();
@@ -84,21 +96,38 @@ QString makeTempPath(const QString &dir, const QString &baseName, QString *error
                                  .arg(baseName);
         const QString path = QDir(dir).filePath(name);
         const QByteArray encoded = QFile::encodeName(path);
-        const int fd = ::open(encoded.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-        if (fd >= 0) {
-            ::close(fd);
-            // Arquivo vazio criado com O_EXCL; QFile::open(WriteOnly|Truncate) o reutiliza com segurança.
-            return path;
+        // mkdir falha com EEXIST se outro processo já ocupar o nome: nunca reutilizamos a entrada alheia.
+        if (::mkdir(encoded.constData(), 0700) == 0) {
+            struct stat st{};
+            if (::lstat(encoded.constData(), &st) != 0) {
+                if (error)
+                    *error = QString::fromLocal8Bit(strerror(errno));
+                return false;
+            }
+            area->dir = path;
+            area->entry = QDir(path).filePath(baseName);
+            area->dirDevice = st.st_dev;
+            area->dirInode = st.st_ino;
+            return true;
         }
         if (errno != EEXIST) {
             if (error)
                 *error = QString::fromLocal8Bit(strerror(errno));
-            return {};
+            return false;
         }
     }
     if (error)
         *error = QStringLiteral("Não foi possível criar arquivo temporário");
-    return {};
+    return false;
+}
+
+bool pathHasIdentity(const QString &path, dev_t device, ino_t inode, mode_t type = 0)
+{
+    struct stat st{};
+    if (::lstat(QFile::encodeName(path).constData(), &st) != 0)
+        return false;
+    return st.st_dev == device && st.st_ino == inode
+           && (type == 0 || (st.st_mode & S_IFMT) == type);
 }
 
 bool pathOccupied(const QString &path)
@@ -458,12 +487,80 @@ bool removeTree(const QString &path, bool *removedAny = nullptr)
     return false;
 }
 
-bool removeSourcePath(const QString &path, bool *removedAny = nullptr)
+bool cleanupStagingArea(const StagingArea &area, bool published)
+{
+    const bool ours = pathHasIdentity(area.dir, area.dirDevice, area.dirInode);
+    if (!published && ours && area.entryCreated
+        && pathHasIdentity(area.entry, area.entryDevice, area.entryInode, area.entryType)) {
+        removeTree(area.entry);
+    }
+    // rmdir só remove diretório vazio: uma entrada alheia dentro da área nunca é apagada.
+    if (ours)
+        return QDir().rmdir(area.dir);
+    return false;
+}
+
+// Remoção limitada à árvore verificada: nenhuma entrada acrescentada ou substituída
+// depois da verificação pode ser apagada. O caminho só é removido se ainda corresponder
+// à identidade (dev+inode+tipo) registrada no snapshot.
+bool removeVerifiedTree(const QString &path, const QHash<QString, EntrySnapshot> &entries,
+                        const QString &relative, bool *removedAny)
+{
+    const auto it = entries.constFind(relative);
+    if (it == entries.constEnd())
+        return true; // entrada acrescentada depois da verificação: preservar
+
+    const EntrySnapshot &entry = *it;
+    const QByteArray encoded = QFile::encodeName(path);
+    struct stat st{};
+    if (::lstat(encoded.constData(), &st) != 0) {
+        if (removedAny)
+            *removedAny = true; // a entrada verificada já não está mais na origem
+        return true;
+    }
+    if (st.st_dev != entry.device || st.st_ino != entry.inode
+        || (st.st_mode & S_IFMT) != entry.type) {
+        // Substituição: nunca remover a entrada alheia. A raiz substituída impede a remoção.
+        return !relative.isEmpty();
+    }
+
+    if (!S_ISDIR(st.st_mode)) {
+        if (QFile::remove(path)) {
+            if (removedAny)
+                *removedAny = true;
+            return true;
+        }
+        return false;
+    }
+
+    const mode_t originalMode = st.st_mode & 07777;
+    const bool changedMode = ::chmod(encoded.constData(), 0700) == 0;
+    bool ok = true;
+    const QStringList children = directoryChildren(path, nullptr);
+    for (const QString &name : children) {
+        const QString childRelative = relative.isEmpty() ? name : relative + QLatin1Char('/') + name;
+        if (!entries.contains(childRelative))
+            continue; // entradas acrescentadas ficam intactas
+        if (!removeVerifiedTree(QDir(path).filePath(name), entries, childRelative, removedAny))
+            ok = false;
+    }
+    // Se sobrar qualquer filho (acrescentado ou substituído), rmdir falha e a pasta permanece.
+    if (ok)
+        ok = QDir().rmdir(path);
+    if (!ok && changedMode)
+        ::chmod(encoded.constData(), originalMode); // não deixar a árvore alterada em caso de falha
+    return ok;
+}
+
+bool removeSourcePath(const QString &path, const SourceSnapshot &snapshot, bool *removedAny = nullptr)
 {
     const auto hook = copyHook(g_removeSourceHook);
     if (hook)
-        return hook(path);
-    return removeTree(path, removedAny);
+        return hook(path); // assinatura dos hooks existentes permanece a mesma
+    QHash<QString, EntrySnapshot> entries;
+    for (const EntrySnapshot &entry : snapshot.entries)
+        entries.insert(entry.relative, entry);
+    return removeVerifiedTree(path, entries, QString(), removedAny);
 }
 
 struct PendingDir {
@@ -509,6 +606,10 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
                                    : QString::fromLocal8Bit(strerror(errno));
         return r;
     }
+    // A raiz da pasta precisa continuar gravável até a publicação: renameat2 de um
+    // diretório somente leitura falha com EACCES. A permissão final vai depois dela.
+    const bool isRootDir = S_ISDIR(st.st_mode) && ctx.depth == 0;
+    const mode_t finalDirMode = st.st_mode & 07777;
     const QString unsupported = unsupportedTypeDetail(st.st_mode & S_IFMT);
     if (!unsupported.isEmpty()) {
         r.detail = unsupported;
@@ -520,17 +621,26 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
     }
 
     QString tempError;
-    const QString tempPath = makeTempPath(QFileInfo(destination).absolutePath(), QFileInfo(source).fileName(),
-                                          &tempError);
-    if (tempPath.isEmpty()) {
+    StagingArea staging;
+    if (!makeStagingArea(QFileInfo(destination).absolutePath(), QFileInfo(source).fileName(), &staging,
+                         &tempError)) {
         r.detail = tempError.isEmpty() ? QStringLiteral("Não foi possível criar arquivo temporário") : tempError;
         return r;
     }
+    const QString tempPath = staging.entry;
     bool published = false;
-    const auto cleanup = qScopeGuard([&] {
-        if (!published)
-            removeTree(tempPath);
-    });
+    const auto cleanup = qScopeGuard([&] { cleanupStagingArea(staging, published); });
+
+    const auto captureEntryIdentity = [&staging, &tempPath] {
+        struct stat entryStat{};
+        if (::lstat(QFile::encodeName(tempPath).constData(), &entryStat) != 0)
+            return false;
+        staging.entryDevice = entryStat.st_dev;
+        staging.entryInode = entryStat.st_ino;
+        staging.entryType = entryStat.st_mode & S_IFMT;
+        staging.entryCreated = true;
+        return true;
+    };
 
     const QByteArray tempEncoded = QFile::encodeName(tempPath);
     if (S_ISLNK(st.st_mode)) {
@@ -540,21 +650,21 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
             r.detail = linkError;
             return r;
         }
-        QFile::remove(tempPath);
         if (::symlink(target.constData(), tempEncoded.constData()) != 0) {
             r.detail = QString::fromLocal8Bit(strerror(errno));
             return r;
         }
+        captureEntryIdentity();
         struct timespec times[2] = { {}, st.st_mtim };
         times[0].tv_nsec = UTIME_OMIT; // decisão da spec: não preservar atime
         if (::utimensat(AT_FDCWD, tempEncoded.constData(), times, AT_SYMLINK_NOFOLLOW) != 0)
             addMtimeWarning(ctx, source);
     } else if (S_ISDIR(st.st_mode)) {
-        QFile::remove(tempPath);
         if (::mkdir(tempEncoded.constData(), 0700) != 0) {
             r.detail = QString::fromLocal8Bit(strerror(errno));
             return r;
         }
+        captureEntryIdentity();
         PendingDir pending{tempPath, destination, st.st_mode & 07777, ctx.depth == 0};
         ctx.dirs.append(pending);
         ++ctx.depth;
@@ -583,7 +693,9 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
             // Permissões finais dos diretórios dos filhos para o pai, para permitir gravar dentro de pastas
             // somente leitura enquanto a árvore está sendo montada.
             for (auto it = ctx.dirs.crbegin(); it != ctx.dirs.crend(); ++it) {
-                const QString &target = it->root ? it->staging : it->destination;
+                if (it->root)
+                    continue; // a raiz recebe a permissão final depois da publicação
+                const QString &target = it->destination;
                 const QByteArray encoded = QFile::encodeName(target);
                 if (::chmod(encoded.constData(), it->mode) != 0) {
                     r.detail = QStringLiteral("Não foi possível preservar permissões do diretório: %1")
@@ -602,10 +714,11 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
             return r;
         }
         QFile out(tempPath);
-        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
             r.detail = out.errorString();
             return r;
         }
+        captureEntryIdentity();
 
         QByteArray buf;
         buf.resize(1024 * 1024);
@@ -673,6 +786,13 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
         if (publishRename(tempPath, publishTarget, &err)) {
             published = true;
             r.destination = publishTarget;
+            if (isRootDir
+                && ::chmod(QFile::encodeName(publishTarget).constData(), finalDirMode) != 0) {
+                r.detail = QStringLiteral("Não foi possível preservar permissões do diretório: %1")
+                               .arg(QString::fromLocal8Bit(strerror(errno)));
+                r.status = FileOps::Status::Failed;
+                return r;
+            }
             r.status = FileOps::Status::Done;
             return r;
         }
@@ -1068,7 +1188,7 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
             return copyRes;
         }
         bool removedAny = false;
-        if (!removeSourcePath(source, &removedAny)) {
+        if (!removeSourcePath(source, snapshot, &removedAny)) {
             // removeTree reporta os descendentes apagados; hooks de teste podem ter feito o mesmo.
             if (!removedAny) {
                 for (const EntrySnapshot &entry : snapshot.entries) {
@@ -1082,7 +1202,7 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
                     }
                 }
             }
-            copyRes.status = FileOps::Status::Done;
+            copyRes.status = FileOps::Status::SourceRemovalIncomplete;
             copyRes.detail = removedAny
                                  ? QStringLiteral("%1; remoção parcial: pelo menos um descendente da origem "
                                                   "foi removido")

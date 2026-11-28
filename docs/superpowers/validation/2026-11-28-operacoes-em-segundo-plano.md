@@ -10,12 +10,34 @@ Ambiente: Qt 6.12.1, GCC 16.2.1, Linux; suíte executada com
 `QT_QPA_PLATFORM=offscreen`. Nenhuma dependência nova foi introduzida; extração,
 compactação, lixeira e `bsdtar` não foram alterados.
 
+## Rodada de feedback do PR #23 (HEAD de partida `da42a88`)
+
+Três achados corrigidos na mesma branch, cada um com teste RED antes da mudança:
+
+1. A remoção da origem agora é delimitada pela árvore verificada
+   (`removeVerifiedTree()`): dev+inode+tipo por entrada, entradas acrescentadas
+   ou substituídas após a verificação preservadas e `rmdir` da raiz apenas se
+   não sobrar filho. `removedAny` continua distingundo remoção parcial.
+2. Cada entrada usa uma área privada `.fm-op-*` criada com `mkdir` (falha em
+   `EEXIST`), com dev+inode do diretório e da entrada registrados. A limpeza só
+   apaga o que ainda pertence ao lote; a publicação sai da entrada interna e o
+   diretório privado vazio é removido. A raiz de pasta recebe a permissão final
+   **depois** da publicação, porque `renameat2` de diretório `0500` falha com
+   `EACCES`.
+3. Falha total ou parcial de remoção da origem passa a usar
+   `FileOps::Status::SourceRemovalIncomplete` (texto no painel: `publicado com
+   remoção incompleta`); `Done` continua apenas para remoção integral. Assim a
+   URL da origem permanece no recorte: `urlsMinusSources()` continua removendo
+   somente `Done`. A frase exata de falha de remoção permanece como prefixo do
+   `detail`.
+
 ## EXDEV injetado vs. verificação real
 
 A suíte padrão é determinística: `setPublishHookForTests()` devolve `false` com
 `*errorCode = EXDEV` na primeira renomeação, forçando o caminho
 copiar → publicar → verificar origem → remover origem sem depender de um segundo
-filesystem. Esse caminho é exercitado por oito testes:
+filesystem. Esse caminho é exercitado pelos testes abaixo, incluídos os casos
+acrescentados na rodada de feedback:
 
 | Teste | O que a injeção cobre |
 |---|---|
@@ -23,8 +45,11 @@ filesystem. Esse caminho é exercitado por oito testes:
 | `sourceRewrittenWithSameSizeAndMtimeKeepsBoth` | substituição com mesmo tamanho/`mtime` detectada por SHA-256; origem preservada |
 | `folderGainsFileDuringCopyKeepsBoth` | arquivo acrescentado à pasta durante a cópia; origem preservada |
 | `exdevWithChangedSourceKeepsBoth` | verificação da origem antes da remoção; sem remoção quando falha |
-| `removalFailureAfterPublishReportsExactMessage` | publicação concluída + falha de remoção com a mensagem exata |
+| `removalFailureAfterPublishReportsExactMessage` | publicação concluída + falha de remoção com a mensagem exata e `SourceRemovalIncomplete` |
 | `exdevMoveOfReadOnlyFolderRemovesSource` | pasta somente leitura publicada e origem removida |
+| `fileAddedAfterVerificationIsPreserved` / `entryReplacedAfterVerificationIsPreserved` | entrada acrescentada ou substituída depois da verificação sobrevive; remoção marcada incompleta |
+| `alienFileAtTempPathSurvivesFailedPublish` / `alienLinkAtTempPathSurvivesFailedPublish` | entrada alheia no caminho temporário não é apagada pela guarda de limpeza |
+| `failedSourceRemovalKeepsClipboardUrlAndPublishedCopy` | recorte real (`QMimeData`) preserva a URL da origem; cópia publicada permanece |
 | `clipboardClaimsSkipSecondMoveBatch` / `batchFinishedSlotCanRestartSameSource` | um lote publica/remove; o outro é pulado ou reiniciado sem dono espúrio da área de transferência |
 
 As asserções incluem bytes, inventário de `.fm-op-*` e, quando aplicável, a
@@ -40,24 +65,20 @@ dispositivo, o teste também registra pendência e retorna verde — nunca pula.
 Quando os dispositivos diferem, ele move um arquivo de 2 MiB para `/dev/shm` e
 de volta, conferindo `Done`, bytes, ausência da origem e nenhum temporário.
 
-Neste ambiente o comando
+**Verificação externa (não reproduzida nesta rodada):** o solicitante validou
+um `EXDEV` real entre o volume do workspace e `/dev/shm`. Aqui
+`FM_CROSS_FS_TEST=1` **não foi executado**, conforme instrução da rodada; a
+cobertura automatizada continua sendo a injeção determinística listada acima.
+Na rodada anterior deste documento, a execução opt-in local tinha registrado
+pendência por mesmo volume (`tmpfs` → `tmpfs`); esse registro não é uma
+verificação real de dois filesystems e não foi repetido agora.
 
-```bash
-FM_CROSS_FS_TEST=1 QT_QPA_PLATFORM=offscreen ./build-debug/operations_test realCrossFilesystemRoundTripWhenOptedIn
-```
-
-resultou em **pendência por mesmo volume**:
-
-```text
-QINFO  : OperationsTest::realCrossFilesystemRoundTripWhenOptedIn() verificação real de EXDEV pendente: mesmo dispositivo ou volume inválido "tmpfs" "tmpfs"
-PASS   : OperationsTest::realCrossFilesystemRoundTripWhenOptedIn()
-Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 1ms
-```
-
-Ou seja: `/dev/shm` existe e é gravável, mas `QStorageInfo` reporta `tmpfs`
-tanto para a origem em `QTemporaryDir` quanto para o destino; não havia dois
-filesystems para exercitar o `EXDEV` real. A cobertura automatizada continua
-sendo a injeção determinística listada acima.
+Também foi relatado pelo solicitante que, no ambiente dele, um caso do CTest
+falhou na preparação porque `bind()` de socket Unix devolveu `EPERM`
+(`createUnixSocket()` em `tests/operations_test.cpp`, usado por
+`specialEntriesAreRejectedPerItem`). O teste não foi alterado; neste ambiente
+a suíte completa passou antes e depois das mudanças. Limitação de ambiente,
+fora do escopo desta rodada.
 
 ## Resultados por task
 
@@ -69,6 +90,7 @@ sendo a injeção determinística listada acima.
 | 4 — gerente/painel | lotes simultâneos, ações do painel, claims, reescrita da área de transferência, lifecycle | `operations_test` 34/34; suíte 7/7 |
 | 5 — integração | `FileTab` assíncrono, dock no `MainWindow`, `closeEvent`/shutdown | `operations_test` 34/34; `mainwindow_test` 45/45; suíte 7/7 |
 | 6 — aceite | lote misto `Done`/`Skipped`/`Canceled` com resumo por item após trocar de aba; EXDEV opt-in | `operations_test` 36/36; suíte 7/7 (gate Release) |
+| feedback do PR #23 | remoção delimitada pelo snapshot, área privada por entrada, status `SourceRemovalIncomplete` | `operations_test` 45/45; `mainwindow_test` 45/45; suíte 7/7 (Debug e Release) |
 
 O cenário de aceite usa `OperationsManager` + painel real em uma `QMainWindow`
 com `QTabWidget`: o conflito é resolvido por `Skip` no botão do painel e o
@@ -78,24 +100,26 @@ sincronizado com o worker. Após o `batchFinished`, as três linhas de status
 verificadas antes e depois de trocar de aba e voltar, com os arquivos e o
 inventário de temporários conferidos.
 
-## Gate final (Step 4 do plano)
+## Gate final (rodada de feedback)
 
-Comandos executados exatamente como no brief:
+Comandos executados exatamente como no brief, após as três correções:
 
 ```bash
-cmake --build build-release -j4 > /tmp/fm8-release-build.log 2>&1; grep -c 'warning:' /tmp/fm8-release-build.log
+cmake --build build-debug -j4 && QT_QPA_PLATFORM=offscreen ctest --test-dir build-debug --output-on-failure
+cmake --build build-release -j4 > /tmp/fm8-feedback-release.log 2>&1; grep -c 'warning:' /tmp/fm8-feedback-release.log
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-release --output-on-failure
 git diff --check
 ```
 
-- Build Release: terminou em `[100%] Built target filetab_test`, sem erros;
-  `grep -c 'warning:'` imprimiu **`0`** (o `grep` sai com status 1 quando não
-  há correspondências, como esperado).
-- `ctest`: **7/7 alvos**, `100% tests passed out of 7`, `Total Test time (real)
-  = 10.27 sec` (inclui `operations_test` com 36 slots e `mainwindow_test`).
+- Debug: build limpo e **7/7 alvos**, `100% tests passed out of 7`, `Total Test
+  time (real) = 11.03 sec`.
+- Release: terminou em `[100%] Built target operations_test`, sem erros;
+  `grep -c 'warning:' /tmp/fm8-feedback-release.log` imprimiu **`0`**.
+- `ctest` Release: **7/7 alvos**, `100% tests passed out of 7`, `Total Test time
+  (real) = 11.09 sec` (`operations_test` 45 slots, `mainwindow_test` 45 slots).
 - `git diff --check`: saída vazia, exit `0`.
-- `FM_CROSS_FS_TEST=1 ...` na suíte Release não é necessário: o gate padrão
-  permanece verde sem o opt-in.
+- `FM_CROSS_FS_TEST=1` não foi executado nesta rodada; verificação externa do
+  solicitante registrada acima.
 
 ## Ressalvas registradas
 
@@ -114,3 +138,8 @@ git diff --check
 - `QWARN ... This plugin does not support propagateSizeHints()` aparece no
   `operations_test` offscreen por causa da `QMainWindow` do cenário de aceite;
   é ruído conhecido da plataforma, não falha de teste.
+- Se outra entrada ocupar o caminho `.fm-op-*` da área privada, a guarda a
+  preserva e o diretório privado só é removido quando vazio; nesse caso o nome
+  `.fm-op-*` pode permanecer enquanto contiver a entrada alheia, mas nenhum
+  conteúdo criado pelo lote permanece. Nos caminhos de sucesso/cancelamento
+  normais não há resíduo `.fm-op-*`.

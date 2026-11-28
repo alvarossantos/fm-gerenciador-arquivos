@@ -398,6 +398,7 @@ private slots:
     void closeOriginTabThenCancelPendingConflict();
     void closeWindowCancelsAndWaitsAsynchronously();
     void ownClipboardRewriteDoesNotConsumeNextBatch();
+    void failedSourceRemovalKeepsClipboardUrlAndPublishedCopy();
     void operationsPanelActionTracksDockVisibility();
     void operationsPanelAppearsWithFirstBatch();
     void pasteDuringShutdownDoesNotReportStartedBatch();
@@ -2648,6 +2649,61 @@ void MainWindowTest::ownClipboardRewriteDoesNotConsumeNextBatch()
     QVERIFY(operationsPanelShowsDone(panel));
     QCOMPARE(readTestFile(dstRoot.filePath(QStringLiteral("b.txt"))), QByteArray("segundo"));
     QVERIFY(!QFileInfo::exists(second));
+}
+
+void MainWindowTest::failedSourceRemovalKeepsClipboardUrlAndPublishedCopy()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+    const QString src = srcRoot.filePath(QStringLiteral("preserve-cut.txt"));
+    const QByteArray payload("copia-publicada-origem-preservada");
+    QVERIFY(writeTestFile(src, payload));
+
+    std::atomic<int> publishes{0};
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+    setRemoveSourceHookForTests([](const QString &) { return false; });
+    const auto resetRemove = qScopeGuard([] { setRemoveSourceHookForTests({}); });
+
+    MainWindow w(srcRoot.path());
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto *manager = w.findChild<OperationsManager *>();
+    QVERIFY(manager);
+    auto *panel = w.findChild<QDockWidget *>(QStringLiteral("operationsPanel"));
+    QVERIFY(panel);
+    auto *tabs = w.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    QAction *newTab = findAction(&w, QStringLiteral("Nova aba"));
+    QVERIFY(newTab);
+    newTab->trigger();
+    auto *destination = qobject_cast<FileTab *>(tabs->widget(1));
+    QVERIFY(destination);
+    QVERIFY(destination->goTo(dstRoot.path()));
+    QSignalSpy finishedSpy(manager, &OperationsManager::batchFinished);
+
+    setCutClipboard(QStringList{src});
+    pasteInto(destination);
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() >= 1, 10000);
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QVERIFY(results.at(0).status != FileOps::Status::Done);
+
+    const QMimeData *mime = QApplication::clipboard()->mimeData();
+    QVERIFY(mime);
+    QVERIFY(mime->urls().contains(QUrl::fromLocalFile(src)));
+    QVERIFY(QFileInfo::exists(src));
+    QCOMPARE(readTestFile(dstRoot.filePath(QStringLiteral("preserve-cut.txt"))), payload);
+    QVERIFY(operationsPanelText(panel).contains(QStringLiteral("remoção incompleta")));
 }
 
 void MainWindowTest::operationsPanelActionTracksDockVisibility()

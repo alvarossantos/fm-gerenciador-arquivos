@@ -178,6 +178,8 @@ private slots:
     void copyPublishesOnlyAfterFullChunkedCopy();
     void cancelBetweenChunksRemovesTempAndKeepsSource();
     void exdevInjectedPublishesBeforeRemovingSource();
+    void alienFileAtTempPathSurvivesFailedPublish();
+    void alienLinkAtTempPathSurvivesFailedPublish();
     void progressReportsKnownBytesForFiles();
     void publishHookFalseWithEexistReportsCollision();
     void folderAppearsOnlyAfterWholeTreeAndReadOnlySource();
@@ -185,6 +187,8 @@ private slots:
     void fifoAndSocketAreRejectedPerItemWithoutBlocking();
     void sourceRewrittenWithSameSizeAndMtimeKeepsBoth();
     void folderGainsFileDuringCopyKeepsBoth();
+    void fileAddedAfterVerificationIsPreserved();
+    void entryReplacedAfterVerificationIsPreserved();
     void exdevWithChangedSourceKeepsBoth();
     void removalFailureAfterPublishReportsExactMessage();
     void samePathMoveIsNoOpAndFolderIntoItselfIsRejected();
@@ -333,10 +337,18 @@ void OperationsTest::exdevInjectedPublishesBeforeRemovingSource()
     }
 
     QStringList order;
+    QString privateParent;
     int publishCalls = 0;
-    setPublishHookForTests([&publishCalls, &order](const QString &from, const QString &to, int *errorCode) {
+    setPublishHookForTests([&publishCalls, &order, &privateParent](const QString &from, const QString &to,
+                                                                   int *errorCode) {
         ++publishCalls;
-        order << QStringLiteral("publish(%1,%2)").arg(QFileInfo(from).fileName(), QFileInfo(to).fileName());
+        const bool privateArea = QFileInfo(from).absolutePath().contains(QStringLiteral(".fm-op-"));
+        if (privateArea)
+            privateParent = QFileInfo(from).absolutePath();
+        order << QStringLiteral("publish(%1,%2)")
+                     .arg(privateArea ? QStringLiteral("private/") + QFileInfo(from).fileName()
+                                      : QFileInfo(from).fileName(),
+                          QFileInfo(to).fileName());
         if (publishCalls == 1) {
             if (errorCode)
                 *errorCode = EXDEV;
@@ -374,14 +386,156 @@ void OperationsTest::exdevInjectedPublishesBeforeRemovingSource()
     // Order: first publish attempt (direct move, EXDEV), second publish (temp->final), then remove source.
     QVERIFY(order.size() >= 3);
     QCOMPARE(order.at(0), QStringLiteral("publish(moveme.bin,moveme.bin)"));
-    // second publish is temp->final
-    QVERIFY(order.at(1).startsWith(QStringLiteral("publish(.fm-op-")));
+    // second publish is entry-inside-private-area -> final
+    QVERIFY(privateParent.contains(QStringLiteral(".fm-op-")));
+    QVERIFY(order.at(1).startsWith(QStringLiteral("publish(private/")));
     QVERIFY(order.at(1).endsWith(QStringLiteral(",moveme.bin)")));
     QCOMPARE(order.last(), QStringLiteral("remove(moveme.bin)"));
     // publish(temp,final) must appear before remove(source)
     const int pubTempIdx = 1;
     const int removeIdx = order.indexOf(QStringLiteral("remove(moveme.bin)"));
     QVERIFY(removeIdx > pubTempIdx);
+}
+
+namespace {
+
+bool hasLeftoverStagingDir(const QString &dirPath)
+{
+    const QDir dir(dirPath);
+    const auto entries = dir.entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
+    for (const QFileInfo &fi : entries) {
+        if (fi.fileName().startsWith(QStringLiteral(".fm-op-"))) {
+            if (fi.isDir())
+                return true;
+        } else if (fi.isDir() && hasLeftoverStagingDir(fi.absoluteFilePath())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+void OperationsTest::alienFileAtTempPathSurvivesFailedPublish()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString src = srcRoot.filePath(QStringLiteral("alien-file.bin"));
+    const QByteArray original("conteudo-do-lote");
+    const QByteArray alien("entrada-alheia");
+    QVERIFY(writePayload(src, original));
+
+    std::atomic<int> publishes{0};
+    QString alienPath;
+    bool replaced = false;
+    setPublishHookForTests([&](const QString &from, const QString &, int *errorCode) {
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        // Substitui a área temporária do lote por um arquivo alheio no mesmo caminho.
+        const QString staging = QFileInfo(from).absolutePath();
+        if (QFileInfo(staging).fileName().startsWith(QStringLiteral(".fm-op-"))) {
+            QDir(staging).removeRecursively();
+            alienPath = staging;
+        } else {
+            QFile::remove(from);
+            alienPath = from;
+        }
+        replaced = writePayload(alienPath, alien);
+        if (errorCode)
+            *errorCode = EIO;
+        return false;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{src};
+
+    auto run = prepareWorker(62, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QVERIFY(replaced);
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QVERIFY(results.at(0).status != FileOps::Status::Done);
+    QVERIFY(QFileInfo::exists(alienPath));
+    QVERIFY(QFileInfo(alienPath).isFile());
+    QCOMPARE(fileContents(alienPath), alien);
+    QCOMPARE(fileContents(src), original);
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("alien-file.bin"))));
+    QVERIFY(!hasLeftoverStagingDir(dstRoot.path()));
+}
+
+void OperationsTest::alienLinkAtTempPathSurvivesFailedPublish()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("alien-root"));
+    QVERIFY(QDir().mkpath(srcDir));
+    const QByteArray original("dentro-da-pasta");
+    QVERIFY(writePayload(srcDir + QStringLiteral("/inside.txt"), original));
+    const QString finalDestination = dstRoot.filePath(QStringLiteral("alien-root"));
+
+    std::atomic<int> publishes{0};
+    QString alienPath;
+    bool replaced = false;
+    setPublishHookForTests([&](const QString &from, const QString &to, int *errorCode) {
+        if (to != finalDestination)
+            return true; // publicação do filho dentro da área privada da pasta
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        const QString staging = QFileInfo(from).absolutePath();
+        if (QFileInfo(staging).fileName().startsWith(QStringLiteral(".fm-op-"))) {
+            QDir(staging).removeRecursively();
+            alienPath = staging;
+        } else {
+            QDir(from).removeRecursively();
+            alienPath = from;
+        }
+        replaced = ::symlink("alvo-alheio", QFile::encodeName(alienPath).constData()) == 0;
+        if (errorCode)
+            *errorCode = EIO;
+        return false;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(63, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QVERIFY(replaced);
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QVERIFY(results.at(0).status != FileOps::Status::Done);
+    QVERIFY(QFileInfo(alienPath).isSymLink()); // link quebrado: isSymLink usa lstat
+    QCOMPARE(linkTarget(alienPath), QByteArray("alvo-alheio"));
+    QVERIFY(!QFileInfo::exists(finalDestination));
+    QVERIFY(!hasLeftoverStagingDir(dstRoot.path()));
 }
 
 void OperationsTest::progressReportsKnownBytesForFiles()
@@ -799,6 +953,121 @@ void OperationsTest::folderGainsFileDuringCopyKeepsBoth()
     QVERIFY(!hasLeftoverTemp(dstRoot.path()));
 }
 
+void OperationsTest::fileAddedAfterVerificationIsPreserved()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("late-add"));
+    QVERIFY(QDir().mkpath(srcDir));
+    const QByteArray payload("copiado-antes-da-verificacao");
+    const QByteArray late("acrescentado-depois-da-verificacao");
+    QVERIFY(writePayload(srcDir + QStringLiteral("/original.txt"), payload));
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    // Verificação concluída: a entrada acrescentada aqui não faz parte da árvore verificada.
+    int verifications = 0;
+    bool added = false;
+    setVerifySourceHookForTests([&](const QString &path) {
+        ++verifications;
+        added = writePayload(QDir(path).filePath(QStringLiteral("late.txt")), late);
+        return true;
+    });
+    const auto resetVerify = qScopeGuard([] { setVerifySourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(60, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QCOMPARE(verifications, 1);
+    QVERIFY(added);
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QVERIFY(results.at(0).status != FileOps::Status::Done);
+    QVERIFY(results.at(0).detail.startsWith(
+        QStringLiteral("Cópia concluída, mas a origem não pôde ser removida por completo")));
+    QVERIFY(QFileInfo::exists(srcDir + QStringLiteral("/late.txt")));
+    QCOMPARE(fileContents(srcDir + QStringLiteral("/late.txt")), late);
+    QVERIFY(!QFileInfo::exists(srcDir + QStringLiteral("/original.txt")));
+    QCOMPARE(fileContents(dstRoot.filePath(QStringLiteral("late-add/original.txt"))), payload);
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("late-add/late.txt"))));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::entryReplacedAfterVerificationIsPreserved()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("replaced"));
+    QVERIFY(QDir().mkpath(srcDir));
+    const QByteArray original("copiado");
+    const QByteArray replacement("substituido-depois-da-verificacao");
+    const QString child = srcDir + QStringLiteral("/file.txt");
+    QVERIFY(writePayload(child, original));
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    bool replaced = false;
+    setVerifySourceHookForTests([&](const QString &) {
+        replaced = QFile::remove(child) && writePayload(child, replacement);
+        return true;
+    });
+    const auto resetVerify = qScopeGuard([] { setVerifySourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(61, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QVERIFY(replaced);
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QVERIFY(results.at(0).status != FileOps::Status::Done);
+    QVERIFY(QFileInfo::exists(child));
+    QCOMPARE(fileContents(child), replacement);
+    QCOMPARE(fileContents(dstRoot.filePath(QStringLiteral("replaced/file.txt"))), original);
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
 void OperationsTest::exdevWithChangedSourceKeepsBoth()
 {
     QTemporaryDir srcRoot;
@@ -904,7 +1173,7 @@ void OperationsTest::removalFailureAfterPublishReportsExactMessage()
 
     const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
     QCOMPARE(results.size(), 1);
-    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+    QCOMPARE(results.at(0).status, FileOps::Status::SourceRemovalIncomplete);
     QCOMPARE(results.at(0).detail,
              QStringLiteral("Cópia concluída, mas a origem não pôde ser removida por completo"));
     QCOMPARE(removeCalls, 1);
@@ -2111,7 +2380,8 @@ void OperationsTest::batchFinishedSlotCanRestartSameSource()
     const auto firstResults = resultsForBatch(finishedSpy, firstId, &firstFinished);
     QVERIFY(firstFinished);
     QCOMPARE(firstResults.size(), 1);
-    QCOMPARE(firstResults.at(0).status, FileOps::Status::Done);
+    // Falha de remoção preserva a origem para o lote seguinte reiniciar a movimentação.
+    QCOMPARE(firstResults.at(0).status, FileOps::Status::SourceRemovalIncomplete);
 
     QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() >= 2, 10000);
     bool secondFinished = false;
@@ -2559,7 +2829,7 @@ void OperationsTest::partialSourceRemovalReportsExactPrefixAndPartialDetail()
 
     const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
     QCOMPARE(results.size(), 1);
-    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+    QCOMPARE(results.at(0).status, FileOps::Status::SourceRemovalIncomplete);
     const QString exact = QStringLiteral("Cópia concluída, mas a origem não pôde ser removida por completo");
     QVERIFY(results.at(0).detail.startsWith(exact));
     QVERIFY(results.at(0).detail.contains(QStringLiteral("remoção parcial"), Qt::CaseInsensitive));

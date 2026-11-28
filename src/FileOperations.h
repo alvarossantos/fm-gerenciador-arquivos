@@ -28,6 +28,7 @@ enum class Status {
     Skipped,
     NoOp,
     PublishedSourceChanged,
+    SourceRemovalIncomplete,
 };
 
 struct Request {
