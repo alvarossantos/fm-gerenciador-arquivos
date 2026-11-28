@@ -24,3 +24,6 @@ Segunda rodada de feedback do PR #23 (branch `feat/operacoes-em-segundo-plano`, 
   - Refação do teste F2: `setAfterPublishHookForTests` (`src/FileOperations.h:123`, `src/FileOperations.cpp:49,833,1297`), chamado entre publicação e fchmod; impostora criada nesse ponto. RED real com `fchmod` revertido para `chmod(publishTarget)`: moved 0700 (448) vs 0500 (320) em `tests/operations_test.cpp:1322`; GREEN após restaurar fchmod (3 passed, 3ms). Semântica de `removeSourcePath()` e dos hooks de remoção preservada.
   - Gates finais: Debug 7/7 12.40s; Release build exit 0, 0 warnings; Release 7/7 12.07s; git diff --check OK.
   - EXDEV real (`FM_CROSS_FS_TEST=1`) não executado; verificação externa do solicitante. EPERM bind socket não observado/alterado.
+- `f19f44b` test: prova fchmod com hook pós-publicação e registra refação.
+- Re-revisão escopada `0765229..f19f44b`: validação do F2 ADDRESSED, nenhuma quebra nova Critical/Important, nenhum finding em aberto. Observação não bloqueante: a saída isolada do RED não foi salva em arquivo, mas o RED foi executado e reportado no comando com `chmod(publishTarget)` revertido.
+- Ruling: re-revisão limpa; empurrar `f19f44b` para o PR #23 e atualizar o corpo com o segundo wave, o hook pós-publicação e a ressalva da janela `0700`. `main` permanece em `e10d98d`; sem merge.
