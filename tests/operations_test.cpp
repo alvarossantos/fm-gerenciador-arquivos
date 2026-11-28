@@ -138,6 +138,9 @@ private slots:
     void exdevWithChangedSourceKeepsBoth();
     void removalFailureAfterPublishReportsExactMessage();
     void samePathMoveIsNoOpAndFolderIntoItselfIsRejected();
+    void readOnlyFolderCollisionRemovesStagingWithoutTouchingDestination();
+    void exdevMoveOfReadOnlyFolderRemovesSource();
+    void folderIntoItselfThroughSymlinkIsRejected();
 };
 
 void OperationsTest::copyPublishesOnlyAfterFullChunkedCopy()
@@ -904,6 +907,149 @@ void OperationsTest::samePathMoveIsNoOpAndFolderIntoItselfIsRejected()
     QCOMPARE(chunks, 0);
     QVERIFY(!QFileInfo::exists(outer + QStringLiteral("/outer")));
     QCOMPARE(fileContents(outer + QStringLiteral("/child/file.txt")), QByteArray("filho"));
+    QVERIFY(!hasLeftoverTemp(srcRoot.path()));
+}
+
+void OperationsTest::readOnlyFolderCollisionRemovesStagingWithoutTouchingDestination()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("locked"));
+    QVERIFY(QDir().mkpath(srcDir));
+    const QByteArray payload("origem-preservada");
+    QVERIFY(writePayload(srcDir + QStringLiteral("/child.bin"), payload));
+    QCOMPARE(::chmod(QFile::encodeName(srcDir).constData(), 0500), 0);
+    const auto restoreSource = qScopeGuard([&srcDir] {
+        ::chmod(QFile::encodeName(srcDir).constData(), 0700);
+    });
+
+    const QString existing = dstRoot.filePath(QStringLiteral("locked"));
+    QVERIFY(QDir().mkpath(existing));
+    QVERIFY(writePayload(existing + QStringLiteral("/preexisting.txt"), QByteArray("destino-original")));
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(19, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QCOMPARE(results.at(0).detail, QStringLiteral("Já existe um arquivo com esse nome. Escolha outro nome."));
+    QCOMPARE(fileContents(existing + QStringLiteral("/preexisting.txt")), QByteArray("destino-original"));
+    QCOMPARE(fileContents(srcDir + QStringLiteral("/child.bin")), payload);
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::exdevMoveOfReadOnlyFolderRemovesSource()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString finalDir = dstRoot.filePath(QStringLiteral("locked-move"));
+    const auto restoreDest = qScopeGuard([&finalDir] {
+        if (QFileInfo::exists(finalDir))
+            ::chmod(QFile::encodeName(finalDir).constData(), 0700);
+    });
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("locked-move"));
+    QVERIFY(QDir().mkpath(srcDir));
+    const QByteArray payload("mover-pasta-somente-leitura");
+    QVERIFY(writePayload(srcDir + QStringLiteral("/child.bin"), payload));
+    QCOMPARE(::chmod(QFile::encodeName(srcDir).constData(), 0500), 0);
+    const auto restoreSource = qScopeGuard([&srcDir] {
+        if (QFileInfo::exists(srcDir))
+            ::chmod(QFile::encodeName(srcDir).constData(), 0700);
+    });
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        ++publishes;
+        if (publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(20, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+    QCOMPARE(results.at(0).detail, QString());
+    QVERIFY(publishes >= 2);
+    QCOMPARE(fileContents(dstRoot.filePath(QStringLiteral("locked-move/child.bin"))), payload);
+    QVERIFY(!QFileInfo::exists(srcDir));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::folderIntoItselfThroughSymlinkIsRejected()
+{
+    QTemporaryDir srcRoot;
+    QVERIFY(srcRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("outer"));
+    QVERIFY(QDir().mkpath(srcDir + QStringLiteral("/child")));
+    const QByteArray payload("filho");
+    QVERIFY(writePayload(srcDir + QStringLiteral("/child/file.txt"), payload));
+
+    const QString alias = srcRoot.filePath(QStringLiteral("alias"));
+    QCOMPARE(::symlink(QFile::encodeName(srcDir).constData(), QFile::encodeName(alias).constData()), 0);
+
+    int publishes = 0;
+    int chunks = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *) {
+        ++publishes;
+        return true;
+    });
+    setAfterChunkHookForTests([&chunks] { ++chunks; });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+    const auto resetChunk = qScopeGuard([] { setAfterChunkHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = alias;
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(21, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QVERIFY(results.at(0).detail.contains(QStringLiteral("dentro de si"), Qt::CaseInsensitive));
+    QCOMPARE(publishes, 0);
+    QCOMPARE(chunks, 0);
+    QCOMPARE(fileContents(srcDir + QStringLiteral("/child/file.txt")), payload);
     QVERIFY(!hasLeftoverTemp(srcRoot.path()));
 }
 

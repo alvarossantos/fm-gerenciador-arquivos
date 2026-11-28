@@ -12,6 +12,7 @@
 #include <QThread>
 
 #include <cerrno>
+#include <cstdlib>
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/fs.h>
@@ -161,6 +162,27 @@ QStringList directoryChildren(const QString &path, QString *error)
     return names;
 }
 
+QString canonicalizeForContainment(const QString &path)
+{
+    // realpath exige que o caminho exista; para destinos ainda não publicados, resolvemos o
+    // ancestral existente (que pode conter symlinks) e acrescentamos os componentes restantes.
+    QString ancestor = QDir::cleanPath(path);
+    QStringList missing;
+    char *resolved = nullptr;
+    while (!(resolved = ::realpath(QFile::encodeName(ancestor).constData(), nullptr))) {
+        const QString parent = QFileInfo(ancestor).absolutePath();
+        if (parent == ancestor)
+            return QDir::cleanPath(path);
+        missing.prepend(QFileInfo(ancestor).fileName());
+        ancestor = parent;
+    }
+    QString result = QFile::decodeName(resolved);
+    ::free(resolved);
+    for (const QString &part : missing)
+        result += QLatin1Char('/') + part;
+    return QDir::cleanPath(result);
+}
+
 QString unsupportedTypeDetail(mode_t type)
 {
     if (S_ISFIFO(type))
@@ -304,13 +326,26 @@ bool removeTree(const QString &path)
 {
     const QFileInfo fi(path);
     if (fi.isDir() && !fi.isSymLink()) {
+        const QByteArray encoded = QFile::encodeName(path);
+        struct stat st{};
+        const bool haveStat = ::lstat(encoded.constData(), &st) == 0;
+        const mode_t originalMode = haveStat ? (st.st_mode & 07777) : 0700;
+        // A pasta precisa de permissão de escrita para remover os próprios filhos.
+        const bool changedMode = ::chmod(encoded.constData(), 0700) == 0;
+        bool ok = true;
         const QStringList children = directoryChildren(path, nullptr);
         for (const QString &name : children) {
-            if (!removeTree(QDir(path).filePath(name)))
-                return false;
+            if (!removeTree(QDir(path).filePath(name))) {
+                ok = false;
+                break;
+            }
         }
-        ::chmod(QFile::encodeName(path).constData(), 0700);
-        return QDir().rmdir(path);
+        if (ok)
+            ok = QDir().rmdir(path);
+        // Se algo falhou, devolvemos a permissão original para não deixar a árvore alterada.
+        if (!ok && changedMode)
+            ::chmod(encoded.constData(), originalMode);
+        return ok;
     }
     return QFile::remove(path);
 }
@@ -649,10 +684,14 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
         r.detail = QStringLiteral("Origem e destino são o mesmo caminho");
         return r;
     }
-    if (S_ISDIR(st.st_mode) && destPath.startsWith(sourcePath + QLatin1Char('/'))) {
-        r.status = FileOps::Status::Failed;
-        r.detail = QStringLiteral("Não é possível mover uma pasta para dentro de si");
-        return r;
+    if (S_ISDIR(st.st_mode)) {
+        const QString sourceCanonical = canonicalizeForContainment(sourcePath);
+        const QString destCanonical = canonicalizeForContainment(destPath);
+        if (destCanonical.startsWith(sourceCanonical + QLatin1Char('/'))) {
+            r.status = FileOps::Status::Failed;
+            r.detail = QStringLiteral("Não é possível mover uma pasta para dentro de si");
+            return r;
+        }
     }
 
     // Tentativa direta primeiro (mesmo filesystem).
