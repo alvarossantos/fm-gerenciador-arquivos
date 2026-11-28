@@ -166,6 +166,11 @@ namespace {
 
 // ---------- utilidades de arquivo ----------
 
+static QString suffixForFormat(const QString &fmt)
+{
+    return QLatin1Char('.') + fmt;
+}
+
 QString uniquePath(const QString &dir, const QString &name)
 {
     const QDir d(dir);
@@ -1615,7 +1620,14 @@ void FileTab::compress(const QStringList &paths)
     if (!ok || name.isEmpty() || name.contains(QLatin1Char('/')))
         return;
 
+    const QString suffix = suffixForFormat(fmt);
+    if (!name.endsWith(suffix, Qt::CaseInsensitive)) {
+        emit statusMessage(tr("O nome deve terminar em %1 para o formato selecionado.").arg(suffix));
+        return;
+    }
+
     QStringList args{"-a", "-c", "-f", QDir(m_path).filePath(name), "-C", m_path};
+    args << QStringLiteral("--");
     for (const QString &p : paths)
         args << QFileInfo(p).fileName();
     runBsdtar(args, tr("Criado: %1").arg(name));

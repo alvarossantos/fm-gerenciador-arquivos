@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QColor>
+#include <QComboBox>
 #include <QDir>
 #include <QEvent>
 #include <QFileSystemModel>
@@ -226,6 +227,7 @@ void installFakeBsdtar(const QString &dir, const QString &mode)
     const QString script = QStringLiteral(
         "#!/bin/sh\n"
         "out=.\n"
+        "[ -n \"$FM_FAKE_ARGS_LOG\" ] && printf '%s\\n' \"$@\" >> \"$FM_FAKE_ARGS_LOG\"\n"
         "while [ $# -gt 0 ]; do\n"
         "  if [ \"$1\" = \"-C\" ]; then shift; out=\"$1\"; fi\n"
         "  shift\n"
@@ -407,6 +409,8 @@ private slots:
     void sortRejectsInvalidColumnsWithoutChangingState();
     void mimeHookResetRestoresAsyncQueries();
     void extractionFailureDoesNotPublishFolder();
+    void compressRejectsIncompatibleSuffix();
+    void compressPassesLeadingDashAfterDoubleDash();
     void extractionCancelRemovesTemporaryFolder();
     void extractionSuccessPublishesFolder();
     void extractHereFailureLeavesCurrentFolderUntouched();
@@ -2205,6 +2209,117 @@ void FileTabTest::extractionFailureDoesNotPublishFolder()
     QVERIFY2(!QFileInfo::exists(QDir(root).filePath(QStringLiteral("arquivo"))),
              "falha não deve publicar a pasta final");
     QVERIFY2(scratchDirs(root).isEmpty(), "falha deve remover o temporário");
+}
+
+void FileTabTest::compressRejectsIncompatibleSuffix()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString root = QDir(dir.path()).filePath(QStringLiteral("root"));
+    QVERIFY(QDir().mkpath(root));
+    QFile alpha(QDir(root).filePath(QStringLiteral("alpha.txt")));
+    QVERIFY(alpha.open(QIODevice::WriteOnly));
+    alpha.write("alpha\n");
+    alpha.close();
+
+    const QString bin = QDir(dir.path()).filePath(QStringLiteral("bin"));
+    installFakeBsdtar(bin, QStringLiteral("ok"));
+    const QByteArray oldPath = qgetenv("PATH");
+    qputenv("PATH", bin.toUtf8() + QByteArray(":") + oldPath);
+    QScopeGuard restorePath([oldPath] { qputenv("PATH", oldPath); });
+    const QString argsLog = QDir(dir.path()).filePath(QStringLiteral("args.log"));
+    QFile log(argsLog);
+    QVERIFY(log.open(QIODevice::WriteOnly));
+    log.close();
+    const auto restoreLog = setTestEnv("FM_FAKE_ARGS_LOG", argsLog.toUtf8());
+
+    QString status;
+    FileTab tab(root);
+    QObject::connect(&tab, &FileTab::statusMessage, &tab, [&status](const QString &s) { status = s; });
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    auto *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, QStringLiteral("alpha.txt")).isValid(), 3000);
+
+    runMenuAction(QStringList{ QStringLiteral("Compactar…") }, {}, [] {
+        QInputDialog *dialog = nullptr;
+        for (QWidget *widget : qApp->topLevelWidgets())
+            if ((dialog = qobject_cast<QInputDialog *>(widget)))
+                break;
+        if (!dialog) {
+            qWarning("QInputDialog de formato não encontrado");
+            return;
+        }
+        auto *combo = dialog->findChild<QComboBox *>();
+        if (!combo) {
+            qWarning("QComboBox de formato não encontrado");
+            return;
+        }
+        combo->setCurrentText(QStringLiteral("zip"));
+        dialog->accept();
+        QTimer::singleShot(0, [] { acceptName(QStringLiteral("pacote.tar.zst")); });
+    });
+    openContextMenu(view, findRowNamed(view, QStringLiteral("alpha.txt")));
+
+    QVERIFY(tab.findChildren<QProgressDialog *>().isEmpty());
+    QVERIFY(!QFileInfo::exists(QDir(root).filePath(QStringLiteral("pacote.tar.zst"))));
+    QVERIFY(status.contains(QStringLiteral("deve terminar em .zip")));
+    QCOMPARE(fileContents(argsLog), QByteArray());
+}
+
+void FileTabTest::compressPassesLeadingDashAfterDoubleDash()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString root = QDir(dir.path()).filePath(QStringLiteral("root"));
+    QVERIFY(QDir().mkpath(root));
+    QFile source(QDir(root).filePath(QStringLiteral("-inicio.txt")));
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    source.write("inicio\n");
+    source.close();
+
+    const QString bin = QDir(dir.path()).filePath(QStringLiteral("bin"));
+    installFakeBsdtar(bin, QStringLiteral("ok"));
+    const QByteArray oldPath = qgetenv("PATH");
+    qputenv("PATH", bin.toUtf8() + QByteArray(":") + oldPath);
+    QScopeGuard restorePath([oldPath] { qputenv("PATH", oldPath); });
+    const QString argsLog = QDir(dir.path()).filePath(QStringLiteral("args.log"));
+    const auto restoreLog = setTestEnv("FM_FAKE_ARGS_LOG", argsLog.toUtf8());
+
+    FileTab tab(root);
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    auto *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, QStringLiteral("-inicio.txt")).isValid(), 3000);
+
+    runMenuAction(QStringList{ QStringLiteral("Compactar…") }, {}, [] {
+        QInputDialog *dialog = nullptr;
+        for (QWidget *widget : qApp->topLevelWidgets())
+            if ((dialog = qobject_cast<QInputDialog *>(widget)))
+                break;
+        if (!dialog) {
+            qWarning("QInputDialog de formato não encontrado");
+            return;
+        }
+        auto *combo = dialog->findChild<QComboBox *>();
+        if (!combo) {
+            qWarning("QComboBox de formato não encontrado");
+            return;
+        }
+        combo->setCurrentText(QStringLiteral("zip"));
+        dialog->accept();
+        QTimer::singleShot(0, [] { acceptName(QStringLiteral("-inicio.zip")); });
+    });
+    openContextMenu(view, findRowNamed(view, QStringLiteral("-inicio.txt")));
+
+    QTRY_VERIFY_WITH_TIMEOUT(!fileContents(argsLog).isEmpty(), 3000);
+    const QStringList args = QString::fromUtf8(fileContents(argsLog)).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    const int separator = args.indexOf(QStringLiteral("--"));
+    QVERIFY(separator >= 0);
+    QVERIFY(separator + 1 < args.size());
+    QCOMPARE(args.at(separator + 1), QStringLiteral("-inicio.txt"));
 }
 
 void FileTabTest::extractionCancelRemovesTemporaryFolder()
