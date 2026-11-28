@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include "UiPreferences.h"
 
@@ -29,6 +30,12 @@ using RestoreBackupHook = std::function<bool(const QString &, const QString &)>;
 void setRestoreBackupHookForTests(RestoreBackupHook hook);
 using WaitForProcessHook = std::function<bool(QProcess *, int)>;
 void setWaitForProcessHookForTests(WaitForProcessHook hook);
+using ProcessStopHook = std::function<void(QProcess *)>;
+void setProcessStopHookForTests(ProcessStopHook hook);
+using RenameNoReplaceHook = std::function<bool(const QString &, const QString &, int *)>;
+void setRenameNoReplaceHookForTests(RenameNoReplaceHook hook);
+using ChmodHook = std::function<int(const char *, unsigned int)>;
+void setChmodHookForTests(ChmodHook hook);
 void setPlacesForTests(const QStringList &paths);
 void setTemplatesDirForTests(const QString &dir);
 using ContextMenuHook = std::function<void(QMenu *, const QStringList &)>;
@@ -46,6 +53,7 @@ class FileTab : public QWidget {
     Q_OBJECT
 public:
     explicit FileTab(const QString &startPath, QWidget *parent = nullptr);
+    ~FileTab() override;
 
     static constexpr int PlaceSectionRole = Qt::UserRole + 1;
     static constexpr int PlaceGroupRole = Qt::UserRole + 2;
@@ -117,12 +125,16 @@ private:
     void newFile(const QString &suggested, const QString &content = QString(), bool executable = false);
     void newFromTemplate(const QString &templatePath);
 
+    enum class BsdtarOperation { Extract, Compress };
     void compress(const QStringList &paths);
     void extract(const QString &archive, bool intoFolder);
     QProcess *runBsdtar(const QStringList &args, const QString &okMessage,
                         QProgressDialog *progress = nullptr, const QString &scratch = QString(),
                         std::function<bool()> publish = {},
-                        const std::shared_ptr<bool> &keepScratch = {});
+                        const std::shared_ptr<bool> &keepScratch = {},
+                        BsdtarOperation operation = BsdtarOperation::Extract,
+                        std::function<void()> removeScratch = {},
+                        const std::shared_ptr<bool> &canceled = nullptr);
 
     QFileSystemModel *m_model;
     ThumbnailProxy *m_proxy;
@@ -136,6 +148,8 @@ private:
 
     QString m_path;
     QStringList m_history;
+    QStringList m_shutdownStatuses;
+    std::vector<std::function<void()>> m_shutdownGuards;
     int m_histIdx = -1;
     bool m_iconMode = false;
     int m_zoom = 100;

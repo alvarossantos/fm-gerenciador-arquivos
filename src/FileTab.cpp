@@ -40,11 +40,19 @@
 #include <QStandardPaths>
 #include <QStyle>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QTreeView>
 #include <QUrl>
 #include <QVBoxLayout>
 
 #include <memory>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 QString FileTab::menuLabel(const QString &label, const QString &shortcut) const
 {
@@ -166,6 +174,55 @@ namespace {
 
 // ---------- utilidades de arquivo ----------
 
+static QString suffixForFormat(const QString &fmt)
+{
+    return QLatin1Char('.') + fmt;
+}
+
+RenameNoReplaceHook renameNoReplaceHook;
+ChmodHook chmodHook;
+
+static int applyChmod(const char *path, mode_t mode)
+{
+    return chmodHook ? chmodHook(path, mode) : ::chmod(path, mode);
+}
+
+// A máscara do processo não tem getter: umask(0) alteraria todos os arquivos
+// criados por outras threads nessa janela. /proc expõe o valor em leitura.
+static bool processUmask(mode_t &mask)
+{
+    QFile status(QStringLiteral("/proc/self/status"));
+    // Procfs informa tamanho 0: atEnd() encerraria antes de qualquer leitura.
+    if (!status.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray content = status.readAll();
+    for (const QByteArray &line : content.split('\n')) {
+        if (!line.startsWith("Umask:"))
+            continue;
+        bool ok = false;
+        const uint value = line.mid(6).trimmed().toUInt(&ok, 8);
+        if (!ok)
+            return false;
+        mask = mode_t(value);
+        return true;
+    }
+    return false;
+}
+
+static bool renameNoReplace(const QString &from, const QString &to, int *errorCode)
+{
+    if (renameNoReplaceHook)
+        return renameNoReplaceHook(from, to, errorCode);
+    const QByteArray source = QFile::encodeName(from);
+    const QByteArray destination = QFile::encodeName(to);
+    const int result = ::renameat2(AT_FDCWD, source.constData(), AT_FDCWD,
+                                   destination.constData(), RENAME_NOREPLACE);
+    const int savedError = result == 0 ? 0 : errno;
+    if (errorCode)
+        *errorCode = savedError;
+    return result == 0;
+}
+
 QString uniquePath(const QString &dir, const QString &name)
 {
     const QDir d(dir);
@@ -278,6 +335,7 @@ QStringList gioRegisteredApps(const QByteArray &output)
 
 RestoreBackupHook restoreBackupHook;
 WaitForProcessHook waitForProcessHook;
+ProcessStopHook processStopHook;
 QStringList placesForTests;
 QString templatesDirForTests;
 ContextMenuHook contextMenuHook;
@@ -305,6 +363,14 @@ bool waitForProcess(QProcess *proc, int msecs)
     return waitForProcessHook ? waitForProcessHook(proc, msecs) : proc->waitForFinished(msecs);
 }
 
+void stopProcess(QProcess *proc)
+{
+    if (processStopHook)
+        processStopHook(proc);
+    else
+        proc->kill();
+}
+
 bool restoreBackup(const QString &backup, const QString &dst)
 {
     return restoreBackupHook ? restoreBackupHook(backup, dst) : QFile::rename(backup, dst);
@@ -320,6 +386,21 @@ void setRestoreBackupHookForTests(RestoreBackupHook hook)
 void setWaitForProcessHookForTests(WaitForProcessHook hook)
 {
     waitForProcessHook = std::move(hook);
+}
+
+void setProcessStopHookForTests(ProcessStopHook hook)
+{
+    processStopHook = std::move(hook);
+}
+
+void setRenameNoReplaceHookForTests(RenameNoReplaceHook hook)
+{
+    renameNoReplaceHook = std::move(hook);
+}
+
+void setChmodHookForTests(ChmodHook hook)
+{
+    chmodHook = std::move(hook);
 }
 
 void setPlacesForTests(const QStringList &paths)
@@ -599,6 +680,21 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     sc(QKeySequence(Qt::Key_F2), [this] { renameCurrent(pathOf(currentView()->currentIndex())); });
 
     goTo(startPath);
+}
+
+FileTab::~FileTab()
+{
+    // As guardas de fechamento precisam rodar antes de QObject::~QObject:
+    // em destroyed os sinais da aba já estão desconectados e o aviso de
+    // temporário preservado não chegaria aos receptores.
+    auto guards = std::move(m_shutdownGuards);
+    m_shutdownGuards.clear();
+    for (const auto &guard : guards)
+        guard();
+    // Não limpar: o finished do QProcess filho ainda pode chegar durante a
+    // destruição e não deve sobrescrever o aviso com "cancelada".
+    for (const QString &message : m_shutdownStatuses)
+        emit statusMessage(message);
 }
 
 QAbstractItemView *FileTab::currentView() const
@@ -1536,14 +1632,20 @@ void FileTab::newFromTemplate(const QString &templatePath)
 
 QProcess *FileTab::runBsdtar(const QStringList &args, const QString &okMessage,
                              QProgressDialog *progress, const QString &scratch,
-                             std::function<bool()> publish, const std::shared_ptr<bool> &keepScratch)
+                             std::function<bool()> publish, const std::shared_ptr<bool> &keepScratch,
+                             BsdtarOperation operation, std::function<void()> removeScratch,
+                             const std::shared_ptr<bool> &canceledState)
 {
     auto *p = new QProcess(this);
     const QPointer<FileTab> self = this;
     const QPointer<QProgressDialog> dlg = progress;
-    const auto canceled = std::make_shared<bool>(false);
-    const auto cleanup = [scratch, keepScratch] {
-        if (!scratch.isEmpty() && !(keepScratch && *keepScratch))
+    const auto canceled = canceledState ? canceledState : std::make_shared<bool>(false);
+    const auto cleanup = [scratch, keepScratch, removeScratch] {
+        if (keepScratch && *keepScratch)
+            return;
+        if (removeScratch)
+            removeScratch();
+        else if (!scratch.isEmpty())
             QDir(scratch).removeRecursively();
     };
     const auto finishUi = [p, dlg] {
@@ -1555,7 +1657,8 @@ QProcess *FileTab::runBsdtar(const QStringList &args, const QString &okMessage,
     };
 
     if (self)
-        emit self->statusMessage(dlg ? tr("Extraindo…") : tr("Trabalhando…"));
+        emit self->statusMessage(operation == BsdtarOperation::Compress ? tr("Compactando…")
+                                 : dlg ? tr("Extraindo…") : tr("Trabalhando…"));
     connect(p, &QProcess::errorOccurred, this, [self, p, canceled, cleanup, finishUi](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart) {
             if (self)
@@ -1566,15 +1669,16 @@ QProcess *FileTab::runBsdtar(const QStringList &args, const QString &okMessage,
         }
     });
     connect(p, &QProcess::finished, this,
-            [self, p, canceled, okMessage, publish, cleanup, finishUi, keepScratch](int code, QProcess::ExitStatus st) {
+            [this, self, p, canceled, okMessage, publish, cleanup, finishUi, keepScratch, operation](int code, QProcess::ExitStatus st) {
                 if (*canceled) {
-                    if (self)
-                        emit self->statusMessage(tr("Extração cancelada"));
+                    if (self && m_shutdownStatuses.isEmpty())
+                        emit self->statusMessage(operation == BsdtarOperation::Compress ? tr("Compactação cancelada") : tr("Extração cancelada"));
                 } else if (st == QProcess::NormalExit && code == 0) {
                     if (!publish || publish()) {
                         if (self)
                             emit self->statusMessage(okMessage);
-                    } else if (self && !(keepScratch && *keepScratch)) {
+                    } else if (self && !(keepScratch && *keepScratch)
+                               && operation == BsdtarOperation::Extract) {
                         emit self->statusMessage(tr("Não foi possível publicar a extração"));
                     }
                 } else if (self) {
@@ -1615,10 +1719,101 @@ void FileTab::compress(const QStringList &paths)
     if (!ok || name.isEmpty() || name.contains(QLatin1Char('/')))
         return;
 
-    QStringList args{"-a", "-c", "-f", QDir(m_path).filePath(name), "-C", m_path};
+    const QString suffix = suffixForFormat(fmt);
+    if (!name.endsWith(suffix, Qt::CaseInsensitive)) {
+        emit statusMessage(tr("O nome deve terminar em %1 para o formato selecionado.").arg(suffix));
+        return;
+    }
+
+    const QString finalPath = QDir(m_path).filePath(name);
+    if (QFileInfo::exists(finalPath) || QFileInfo(finalPath).isSymLink()) {
+        emit statusMessage(tr("Já existe um arquivo com esse nome. Escolha outro nome."));
+        return;
+    }
+
+    QTemporaryFile tmp(QDir(m_path).filePath(QStringLiteral(".fm-compress-XXXXXX") + suffix));
+    if (!tmp.open() || tmp.fileName().isEmpty()) {
+        emit statusMessage(tr("Não foi possível criar o arquivo temporário"));
+        return;
+    }
+    const QString temp = tmp.fileName();
+    tmp.close();
+
+    auto keepScratch = std::make_shared<bool>(false);
+    const auto canceled = std::make_shared<bool>(false);
+    // A guarda de fechamento só vale enquanto o caminho temporário pertence a
+    // esta operação: cleanup() a desarma ao concluir, para não apagar arquivo
+    // que outra operação voltar a criar no mesmo caminho antes do fechamento.
+    const auto guardArmed = std::make_shared<bool>(true);
+    const auto removeScratch = [temp, guardArmed] {
+        *guardArmed = false;
+        QFile::remove(temp);
+    };
+    const QPointer<FileTab> self = this;
+    auto *progress = new QProgressDialog(this);
+    progress->setWindowTitle(tr("Compactar"));
+    progress->setLabelText(tr("Compactando…"));
+    progress->setCancelButtonText(tr("Cancelar"));
+    progress->setRange(0, 0);
+    progress->setMinimumDuration(0);
+    progress->setAutoClose(false);
+    progress->setWindowModality(Qt::NonModal);
+    progress->show();
+
+    std::function<bool()> publish = [temp, finalPath, self] {
+        // O temporário nasce 0600; restaure o modo derivado do umask antes de
+        // mover o inode, para o pacote publicado não herdar a permissão interna.
+        mode_t mask = 0;
+        if (!processUmask(mask)) {
+            if (self)
+                emit self->statusMessage(tr("Não foi possível publicar o pacote: não foi possível ler a máscara de permissões"));
+            return false;
+        }
+        if (applyChmod(QFile::encodeName(temp).constData(), mode_t(0666 & ~mask)) != 0) {
+            const int chmodError = errno;
+            if (self)
+                emit self->statusMessage(tr("Não foi possível publicar o pacote: %1")
+                                             .arg(QString::fromLocal8Bit(std::strerror(chmodError))));
+            return false;
+        }
+        int errorCode = 0;
+        const bool renamed = renameNoReplace(temp, finalPath, &errorCode);
+        if (!renamed && self) {
+            if (errorCode == EEXIST)
+                emit self->statusMessage(tr("Já existe um arquivo com esse nome. Escolha outro nome."));
+            else if (errorCode == EINVAL || errorCode == ENOSYS || errorCode == EOPNOTSUPP)
+                emit self->statusMessage(tr("O sistema não oferece suporte à publicação sem substituição."));
+            else
+                emit self->statusMessage(tr("Não foi possível publicar o pacote: %1")
+                                             .arg(QString::fromLocal8Bit(std::strerror(errorCode))));
+        }
+        return renamed;
+    };
+
+    QStringList args{"-a", "-c", "-f", temp, "-C", m_path};
+    args << QStringLiteral("--");
     for (const QString &p : paths)
         args << QFileInfo(p).fileName();
-    runBsdtar(args, tr("Criado: %1").arg(name));
+    QProcess *proc = runBsdtar(args, tr("Criado: %1").arg(name), progress, {}, publish,
+                               keepScratch, BsdtarOperation::Compress, removeScratch, canceled);
+    const QPointer<QProcess> procGuard = proc;
+    m_shutdownGuards.push_back([this, procGuard, removeScratch, keepScratch, canceled, temp, guardArmed] {
+        if (!*guardArmed)
+            return;
+        *guardArmed = false;
+        *canceled = true;
+        bool stopped = !procGuard || procGuard->state() == QProcess::NotRunning;
+        if (!stopped) {
+            stopProcess(procGuard.data());
+            stopped = waitForProcess(procGuard.data(), 2000);
+        }
+        if (!stopped) {
+            *keepScratch = true;
+            m_shutdownStatuses << tr("Processo não terminou; temporário preservado em %1").arg(temp);
+        } else if (!(keepScratch && *keepScratch))
+            removeScratch();
+    });
+    tmp.setAutoRemove(false);
 }
 
 void FileTab::extract(const QString &archive, bool intoFolder)
@@ -1639,6 +1834,12 @@ void FileTab::extract(const QString &archive, bool intoFolder)
     tmp.setAutoRemove(false);
     const QString scratch = tmp.path();
     auto keepScratch = std::make_shared<bool>(false);
+    const auto canceled = std::make_shared<bool>(false);
+    const auto guardArmed = std::make_shared<bool>(true);
+    const auto removeScratch = [scratch, guardArmed] {
+        *guardArmed = false;
+        QDir(scratch).removeRecursively();
+    };
     const QPointer<FileTab> self = this;
 
     auto *progress = new QProgressDialog(this);
@@ -1706,20 +1907,25 @@ void FileTab::extract(const QString &archive, bool intoFolder)
 
     // bsdtar, por padrão, recusa caminhos absolutos e “..” (proteção contra zip-slip).
     QProcess *proc = runBsdtar({"-x", "-f", archive, "-C", scratch}, tr("Extraído em %1").arg(dest),
-                               progress, scratch, publish, keepScratch);
+                               progress, scratch, publish, keepScratch, BsdtarOperation::Extract,
+                               removeScratch, canceled);
     const QPointer<QProcess> procGuard = proc;
-    auto *lifetimeGuard = new QObject(this);
-    connect(this, &QObject::destroyed, lifetimeGuard, [procGuard, scratch, keepScratch] {
+    m_shutdownGuards.push_back([this, procGuard, removeScratch, keepScratch, canceled, scratch, guardArmed] {
+        if (!*guardArmed)
+            return;
+        *guardArmed = false;
+        *canceled = true;
         bool stopped = !procGuard || procGuard->state() == QProcess::NotRunning;
         if (!stopped) {
-            procGuard->kill();
+            stopProcess(procGuard.data());
             stopped = waitForProcess(procGuard.data(), 2000);
         }
         if (!stopped) {
             // finished/errorOccurred também limpam; impedir que apaguem arquivo em uso.
             *keepScratch = true;
+            m_shutdownStatuses << tr("Processo não terminou; temporário preservado em %1").arg(scratch);
         } else if (!(keepScratch && *keepScratch)) {
-            QDir(scratch).removeRecursively();
+            removeScratch();
         }
     });
 }
