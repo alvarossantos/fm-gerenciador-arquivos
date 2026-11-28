@@ -524,7 +524,29 @@ bool removeVerifiedTree(const QString &path, const QHash<QString, EntrySnapshot>
         return !relative.isEmpty();
     }
 
+    const mode_t currentMode = st.st_mode & 07777;
+    if (currentMode != entry.mode) {
+        // Permissões alteradas após a verificação: preservar.
+        return !relative.isEmpty();
+    }
+
     if (!S_ISDIR(st.st_mode)) {
+        if (S_ISREG(st.st_mode)) {
+            if (st.st_size != entry.size || st.st_mtim.tv_sec != entry.mtime.tv_sec
+                || st.st_mtim.tv_nsec != entry.mtime.tv_nsec) {
+                return !relative.isEmpty();
+            }
+            QString hashError;
+            const QByteArray digest = sha256File(path, &hashError);
+            if (!hashError.isEmpty() || digest != entry.digest)
+                return !relative.isEmpty();
+        } else if (S_ISLNK(st.st_mode)) {
+            QString linkError;
+            const QByteArray linkText = readLinkText(path, &linkError);
+            if (!linkError.isEmpty() || linkText != entry.linkText)
+                return !relative.isEmpty();
+        }
+
         if (QFile::remove(path)) {
             if (removedAny)
                 *removedAny = true;
@@ -643,6 +665,11 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
     };
 
     const QByteArray tempEncoded = QFile::encodeName(tempPath);
+    int rootFd = -1;
+    const auto closeRootFd = qScopeGuard([&rootFd] {
+        if (rootFd >= 0)
+            ::close(rootFd);
+    });
     if (S_ISLNK(st.st_mode)) {
         QString linkError;
         const QByteArray target = readLinkText(source, &linkError);
@@ -665,6 +692,15 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
             return r;
         }
         captureEntryIdentity();
+        if (isRootDir) {
+            rootFd = ::open(tempEncoded.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (rootFd < 0) {
+                r.detail =
+                    QStringLiteral("Não foi possível abrir diretório preparado para preservar permissões: %1")
+                        .arg(QString::fromLocal8Bit(strerror(errno)));
+                return r;
+            }
+        }
         PendingDir pending{tempPath, destination, st.st_mode & 07777, ctx.depth == 0};
         ctx.dirs.append(pending);
         ++ctx.depth;
@@ -786,8 +822,7 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
         if (publishRename(tempPath, publishTarget, &err)) {
             published = true;
             r.destination = publishTarget;
-            if (isRootDir
-                && ::chmod(QFile::encodeName(publishTarget).constData(), finalDirMode) != 0) {
+            if (isRootDir && rootFd >= 0 && ::fchmod(rootFd, finalDirMode) != 0) {
                 r.detail = QStringLiteral("Não foi possível preservar permissões do diretório: %1")
                                .arg(QString::fromLocal8Bit(strerror(errno)));
                 r.status = FileOps::Status::Failed;

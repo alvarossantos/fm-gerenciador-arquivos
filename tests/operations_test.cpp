@@ -190,6 +190,8 @@ private slots:
     void fileAddedAfterVerificationIsPreserved();
     void entryReplacedAfterVerificationIsPreserved();
     void exdevWithChangedSourceKeepsBoth();
+    void sameInodeEditAfterVerificationPreservesNewSource();
+    void publishedDirectoryChmodUsesDescriptorNotPath();
     void removalFailureAfterPublishReportsExactMessage();
     void samePathMoveIsNoOpAndFolderIntoItselfIsRejected();
     void readOnlyFolderCollisionRemovesStagingWithoutTouchingDestination();
@@ -1128,6 +1130,76 @@ void OperationsTest::exdevWithChangedSourceKeepsBoth()
     QVERIFY(!hasLeftoverTemp(dstRoot.path()));
 }
 
+void OperationsTest::sameInodeEditAfterVerificationPreservesNewSource()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("same-inode"));
+    QVERIFY(QDir().mkpath(srcDir));
+    const QString srcFile = srcDir + QStringLiteral("/file.bin");
+    const QByteArray original(8 * 1024 * 1024, 'A');
+    const QByteArray edited(original.size(), 'B');
+    QVERIFY(writePayload(srcFile, original));
+
+    struct stat before {};
+    QVERIFY(::stat(QFile::encodeName(srcFile).constData(), &before) == 0);
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    bool editedInHook = false;
+    setVerifySourceHookForTests([&](const QString &) {
+        QFile f(srcFile);
+        if (!f.open(QIODevice::ReadWrite | QIODevice::ExistingOnly))
+            return false;
+        if (f.write(edited) != edited.size())
+            return false;
+        f.close();
+        struct timespec times[2] = {{978307200, 0}, {978307200, 0}};
+        ::utimensat(AT_FDCWD, QFile::encodeName(srcFile).constData(), times, 0);
+        editedInHook = true;
+        return true; // verificação "ok"; a remoção deve detectar a edição
+    });
+    const auto resetVerify = qScopeGuard([] { setVerifySourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(62, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QVERIFY2(editedInHook, "hook edit failed");
+    struct stat after {};
+    QVERIFY(::stat(QFile::encodeName(srcFile).constData(), &after) == 0);
+    QCOMPARE(after.st_dev, before.st_dev);
+    QCOMPARE(after.st_ino, before.st_ino);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::SourceRemovalIncomplete);
+    QVERIFY(QFileInfo::exists(srcFile));
+    QCOMPARE(fileContents(srcFile), edited);
+    QCOMPARE(fileContents(dstRoot.filePath(QStringLiteral("same-inode/file.bin"))), original);
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
 void OperationsTest::removalFailureAfterPublishReportsExactMessage()
 {
     QTemporaryDir srcRoot;
@@ -1180,6 +1252,77 @@ void OperationsTest::removalFailureAfterPublishReportsExactMessage()
     QCOMPARE(fileContents(srcDir + QStringLiteral("/inside.bin")), payload);
     QCOMPARE(fileContents(dstRoot.filePath(QStringLiteral("keep-source/inside.bin"))), payload);
     QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::publishedDirectoryChmodUsesDescriptorNotPath()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("dir"));
+    QVERIFY(QDir().mkpath(srcDir));
+    QVERIFY(writePayload(srcDir + QStringLiteral("/file.txt"), QByteArray("payload")));
+    QVERIFY(::chmod(QFile::encodeName(srcDir).constData(), 0500) == 0);
+    const auto restoreSrcPerm = qScopeGuard([&srcDir] {
+        ::chmod(QFile::encodeName(srcDir).constData(), 0700);
+    });
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    QString movedAway;
+    QString impostor;
+    setRemoveSourceHookForTests([&](const QString &path) {
+        const QString published = dstRoot.filePath(QStringLiteral("dir"));
+        movedAway = dstRoot.filePath(QStringLiteral("moved-away"));
+        impostor = published;
+        if (::rename(QFile::encodeName(published).constData(), QFile::encodeName(movedAway).constData()) != 0)
+            return false;
+        if (::mkdir(QFile::encodeName(impostor).constData(), 0775) != 0)
+            return false;
+        ::chmod(QFile::encodeName(impostor).constData(), 0775);
+        ::chmod(QFile::encodeName(path).constData(), 0700);
+        return QDir(path).removeRecursively();
+    });
+    const auto resetRemove = qScopeGuard([] { setRemoveSourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(63, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QVERIFY2(results.at(0).status == FileOps::Status::Done, qPrintable(results.at(0).detail));
+
+    struct stat movedStat {};
+    struct stat impostorStat {};
+    QVERIFY(::stat(QFile::encodeName(movedAway).constData(), &movedStat) == 0);
+    QVERIFY(::stat(QFile::encodeName(impostor).constData(), &impostorStat) == 0);
+    QCOMPARE(int(movedStat.st_mode & 07777), 0500);
+    QCOMPARE(int(impostorStat.st_mode & 07777), 0775);
+    QVERIFY(!QFileInfo::exists(srcDir));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+
+    ::chmod(QFile::encodeName(movedAway).constData(), 0700);
+    ::chmod(QFile::encodeName(impostor).constData(), 0700);
 }
 
 void OperationsTest::samePathMoveIsNoOpAndFolderIntoItselfIsRejected()

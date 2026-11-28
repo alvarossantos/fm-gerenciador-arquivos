@@ -31,6 +31,26 @@ Três achados corrigidos na mesma branch, cada um com teste RED antes da mudanç
    somente `Done`. A frase exata de falha de remoção permanece como prefixo do
    `detail`.
 
+
+## Rodada de feedback do PR #23 (HEAD de partida `ddd6d80`)
+
+Dois achados corrigidos com TDD:
+
+1. **Alta — edição no mesmo inode após verificação.** `removeVerifiedTree()`
+   passou a revalidar metadados completos do snapshot imediatamente antes de
+   remover cada entrada: para arquivo regular, modo, tamanho, mtime e digest
+   SHA-256; para link simbólico, modo e texto de `readlink()`; para diretório,
+   identidade (dev+inode+tipo) e modo, sem usar mtime de diretório. Divergência
+   ou falha de leitura preserva a entrada (não remove); a raiz substituída
+   preserva a origem e resulta em `SourceRemovalIncomplete` quando a remoção
+   da origem já era necessária. `verifySourceUnchanged()` permanece inalterada.
+2. **Média — chmod pós-publicação por caminho.** A raiz de diretório preparada
+   recebe um descritor `O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC` aberto
+   **antes** da publicação; falha no `open()` aborta antes de publicar. Após
+   `renameat2` bem-sucedido, a permissão final é aplicada com `fchmod()` nesse
+   descritor, não com `chmod()` por caminho. A janela curta de `0700` na raiz
+   publicada permanece documentada (identidade vs. janela são problemas
+   distintos).
 ## EXDEV injetado vs. verificação real
 
 A suíte padrão é determinística: `setPublishHookForTests()` devolve `false` com
