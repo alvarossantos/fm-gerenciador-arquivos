@@ -442,6 +442,8 @@ private slots:
     void compressCancelRemovesTemporaryArchive();
     void compressCollisionBeforeStartPreservesExistingFile();
     void compressCollisionDuringRunPreservesExistingFile();
+    void compressRoundTripsZipAndTarZst_data();
+    void compressRoundTripsZipAndTarZst();
     void extractionCancelRemovesTemporaryFolder();
     void extractionSuccessPublishesFolder();
     void extractHereFailureLeavesCurrentFolderUntouched();
@@ -2407,6 +2409,100 @@ void FileTabTest::compressCollisionDuringRunPreservesExistingFile()
     const QString bin=QDir(dir.path()).filePath("bin"); installFakeBsdtar(bin,"race"); const QByteArray oldPath=qgetenv("PATH"); qputenv("PATH",bin.toUtf8()+":"+oldPath); QScopeGuard restore([oldPath]{qputenv("PATH",oldPath);}); const auto destEnv=setTestEnv("FM_FAKE_DEST",final.toUtf8());
     QString status; FileTab tab(root); QObject::connect(&tab,&FileTab::statusMessage,&tab,[&](const QString&s){status=s;}); tab.show(); QVERIFY(QTest::qWaitForWindowExposed(&tab)); auto *view=tab.findChild<QTreeView *>(); QVERIFY(view); QTRY_VERIFY(findRowNamed(view,"alpha.txt").isValid()); triggerCompress(view,"alpha.txt","pacote.zip");
     QTRY_COMPARE_WITH_TIMEOUT(status,QString("Já existe um arquivo com esse nome. Escolha outro nome."),5000); QCOMPARE(fileContents(final),QByteArray("concorrente\n")); QVERIFY(tempArchives(root).isEmpty());
+    const QStringList packages = QDir(root).entryList({QStringLiteral("*.zip")}, QDir::Files);
+    QVERIFY2(packages == QStringList{QStringLiteral("pacote.zip")},
+             qPrintable(QStringLiteral("nenhum pacote com outro nome deve ser publicado; encontrados: %1")
+                            .arg(packages.join(QLatin1String(", ")))));
+}
+
+void FileTabTest::compressRoundTripsZipAndTarZst_data()
+{
+    QTest::addColumn<QString>("format");
+    QTest::addColumn<QString>("name");
+    QTest::newRow("zip") << QStringLiteral("zip") << QStringLiteral("pacote.zip");
+    QTest::newRow("tar.zst") << QStringLiteral("tar.zst") << QStringLiteral("pacote.tar.zst");
+}
+
+void FileTabTest::compressRoundTripsZipAndTarZst()
+{
+    QFETCH(QString, format);
+    QFETCH(QString, name);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString root = QDir(dir.path()).filePath(QStringLiteral("root"));
+    QVERIFY(QDir().mkpath(root));
+    const QByteArray alphaBytes("conteúdo\n");
+    const QByteArray dashBytes("hífen\n");
+    {
+        QFile alpha(QDir(root).filePath(QStringLiteral("alpha.txt")));
+        QVERIFY(alpha.open(QIODevice::WriteOnly));
+        alpha.write(alphaBytes);
+    }
+    {
+        QFile dash(QDir(root).filePath(QStringLiteral("-inicio.txt")));
+        QVERIFY(dash.open(QIODevice::WriteOnly));
+        dash.write(dashBytes);
+    }
+
+    // Sem fake no PATH: o backend real precisa escrever e ler o formato da linha.
+    QString status;
+    FileTab tab(root);
+    QObject::connect(&tab, &FileTab::statusMessage, &tab, [&status](const QString &s) { status = s; });
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    auto *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, QStringLiteral("alpha.txt")).isValid(), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, QStringLiteral("-inicio.txt")).isValid(), 3000);
+    const QModelIndex alphaRow = findRowNamed(view, QStringLiteral("alpha.txt"));
+    const QModelIndex dashRow = findRowNamed(view, QStringLiteral("-inicio.txt"));
+    view->selectionModel()->select(alphaRow, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    view->selectionModel()->select(dashRow, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+
+    runMenuAction(QStringList{ QStringLiteral("Compactar…") }, {}, [format, name] {
+        QInputDialog *dialog = nullptr;
+        for (QWidget *widget : qApp->topLevelWidgets())
+            if ((dialog = qobject_cast<QInputDialog *>(widget)))
+                break;
+        auto *combo = dialog ? dialog->findChild<QComboBox *>() : nullptr;
+        if (!combo || combo->findText(format) < 0) {
+            qWarning("QComboBox de formato não oferece %s", qPrintable(format));
+            return;
+        }
+        combo->setCurrentText(format);
+        dialog->accept();
+        QTimer::singleShot(0, [name] { acceptName(name); });
+    });
+    openContextMenu(view, alphaRow);
+
+    QTRY_VERIFY_WITH_TIMEOUT(status.startsWith(QStringLiteral("Criado:"))
+                             || status.startsWith(QStringLiteral("Falhou:"))
+                             || status.contains(QStringLiteral("Não foi possível"))
+                             || status.contains(QStringLiteral("não oferece suporte")), 10000);
+    if (status != QStringLiteral("Criado: ") + name) {
+        QFAIL(qPrintable(QStringLiteral("backend bsdtar real não concluiu %1 (%2): %3")
+                             .arg(format, name, status)));
+    }
+    const QFileInfo package(QDir(root).filePath(name));
+    QVERIFY2(package.isFile() && !package.isSymLink(),
+             qPrintable(QStringLiteral("%1 precisa ser arquivo regular").arg(name)));
+    QVERIFY2(tempArchives(root).isEmpty(), "a publicação não pode deixar temporário");
+
+    QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, name).isValid(), 3000);
+    triggerOnRow(view, findRowNamed(view, name), QStringLiteral("Extrair em pasta própria"));
+    QTRY_VERIFY_WITH_TIMEOUT(status.startsWith(QStringLiteral("Extraído em"))
+                             || status.startsWith(QStringLiteral("Falhou:"))
+                             || status.contains(QStringLiteral("Não foi possível"))
+                             || status.contains(QStringLiteral("não oferece suporte")), 10000);
+    if (!status.startsWith(QStringLiteral("Extraído em "))) {
+        QFAIL(qPrintable(QStringLiteral("backend bsdtar real não extraiu %1 (%2): %3")
+                             .arg(format, name, status)));
+    }
+    const QString extracted = QDir(root).filePath(QStringLiteral("pacote"));
+    QVERIFY2(QFileInfo(extracted).isDir(), "a extração em pasta própria deve publicar a pasta");
+    QCOMPARE(fileContents(QDir(extracted).filePath(QStringLiteral("alpha.txt"))), alphaBytes);
+    QCOMPARE(fileContents(QDir(extracted).filePath(QStringLiteral("-inicio.txt"))), dashBytes);
 }
 
 void FileTabTest::extractionCancelRemovesTemporaryFolder()
