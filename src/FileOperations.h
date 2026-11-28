@@ -120,6 +120,7 @@ void answerConflict(const std::shared_ptr<BatchState> &state, ConflictChoice cho
 // Publish hook: retorna false para simular falha e preencher *errorCode com errno;
 // retorna true para executar o renameat2 real (o valor em *errorCode é ignorado).
 void setAfterChunkHookForTests(std::function<void()> hook);
+void setAfterPublishHookForTests(std::function<void(const QString &)> hook);
 void setPublishHookForTests(std::function<bool(const QString &, const QString &, int *)> hook);
 void setVerifySourceHookForTests(std::function<bool(const QString &)> hook);
 void setRemoveSourceHookForTests(std::function<bool(const QString &)> hook);

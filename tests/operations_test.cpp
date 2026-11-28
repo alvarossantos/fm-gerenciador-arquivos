@@ -1282,15 +1282,18 @@ void OperationsTest::publishedDirectoryChmodUsesDescriptorNotPath()
 
     QString movedAway;
     QString impostor;
-    setRemoveSourceHookForTests([&](const QString &path) {
-        const QString published = dstRoot.filePath(QStringLiteral("dir"));
+    setAfterPublishHookForTests([&](const QString &published) {
+        if (published != dstRoot.filePath(QStringLiteral("dir")))
+            return;
         movedAway = dstRoot.filePath(QStringLiteral("moved-away"));
         impostor = published;
         if (::rename(QFile::encodeName(published).constData(), QFile::encodeName(movedAway).constData()) != 0)
-            return false;
-        if (::mkdir(QFile::encodeName(impostor).constData(), 0775) != 0)
-            return false;
+            return;
+        ::mkdir(QFile::encodeName(impostor).constData(), 0775);
         ::chmod(QFile::encodeName(impostor).constData(), 0775);
+    });
+    const auto resetAfterPublish = qScopeGuard([] { setAfterPublishHookForTests({}); });
+    setRemoveSourceHookForTests([&](const QString &path) {
         ::chmod(QFile::encodeName(path).constData(), 0700);
         return QDir(path).removeRecursively();
     });

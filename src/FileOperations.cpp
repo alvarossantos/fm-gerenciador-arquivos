@@ -25,6 +25,7 @@ namespace {
 
 QMutex g_hookMutex;
 std::function<void()> g_afterChunkHook;
+std::function<void(const QString &)> g_afterPublishHook;
 std::function<bool(const QString &, const QString &, int *)> g_publishHook;
 std::function<bool(const QString &)> g_verifySourceHook;
 std::function<bool(const QString &)> g_removeSourceHook;
@@ -43,6 +44,13 @@ void callAfterChunkHook()
     const auto hook = copyHook(g_afterChunkHook);
     if (hook)
         hook();
+}
+
+void callAfterPublishHook(const QString &path)
+{
+    const auto hook = copyHook(g_afterPublishHook);
+    if (hook)
+        hook(path);
 }
 
 void callEntryCopyHook()
@@ -822,6 +830,7 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
         if (publishRename(tempPath, publishTarget, &err)) {
             published = true;
             r.destination = publishTarget;
+            callAfterPublishHook(publishTarget);
             if (isRootDir && rootFd >= 0 && ::fchmod(rootFd, finalDirMode) != 0) {
                 r.detail = QStringLiteral("Não foi possível preservar permissões do diretório: %1")
                                .arg(QString::fromLocal8Bit(strerror(errno)));
@@ -1283,6 +1292,12 @@ void setAfterChunkHookForTests(std::function<void()> hook)
 {
     QMutexLocker locker(&g_hookMutex);
     g_afterChunkHook = std::move(hook);
+}
+
+void setAfterPublishHookForTests(std::function<void(const QString &)> hook)
+{
+    QMutexLocker locker(&g_hookMutex);
+    g_afterPublishHook = std::move(hook);
 }
 
 void setPublishHookForTests(std::function<bool(const QString &, const QString &, int *)> hook)
