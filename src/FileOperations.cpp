@@ -92,6 +92,45 @@ QString makeTempPath(const QString &dir, const QString &baseName, QString *error
     return {};
 }
 
+bool pathOccupied(const QString &path)
+{
+    struct stat st{};
+    // lstat também vê links simbólicos quebrados, que contam como destino ocupado.
+    return ::lstat(QFile::encodeName(path).constData(), &st) == 0;
+}
+
+QString numberedCandidate(const QString &base, const QString &suffix, int number)
+{
+    const QString stem = QStringLiteral("%1 (%2)").arg(base).arg(number);
+    return suffix.isEmpty() ? stem : stem + QLatin1Char('.') + suffix;
+}
+
+QString freeNameAfter(const QString &occupied)
+{
+    const QFileInfo fi(occupied);
+    QString base = fi.completeBaseName();
+    const QString suffix = fi.suffix();
+    int first = 2;
+    if (base.endsWith(QLatin1Char(')'))) {
+        const int open = base.lastIndexOf(QStringLiteral(" ("));
+        if (open >= 0) {
+            bool ok = false;
+            const int current = base.mid(open + 2, base.size() - open - 3).toInt(&ok);
+            if (ok && current >= 2) {
+                first = current + 1;
+                base = base.left(open);
+            }
+        }
+    }
+    const QString dir = fi.absolutePath();
+    for (int number = first; number < first + 100; ++number) {
+        const QString candidate = QDir(dir).filePath(numberedCandidate(base, suffix, number));
+        if (!pathOccupied(candidate))
+            return candidate;
+    }
+    return {};
+}
+
 qint64 fileSizeForProgress(const QString &path)
 {
     const QFileInfo fi(path);
@@ -370,9 +409,17 @@ struct PendingDir {
 struct CopyContext {
     std::function<bool()> canceled;
     std::function<void(qint64)> addBytes;
+    // Chamado quando a publicação encontra EEXIST; escreve o próximo nome livre.
+    std::function<bool(const QString &, QString *)> retryDestination;
     QVector<PendingDir> dirs;
     int depth = 0;
     QString warnings;
+};
+
+struct CollisionState {
+    bool keepBoth = false;
+    bool canceled = false;
+    bool skipped = false;
 };
 
 void addMtimeWarning(CopyContext &ctx, const QString &path)
@@ -549,12 +596,22 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
     }
 
     int err = 0;
-    if (!publishRename(tempPath, destination, &err)) {
-        r.detail = err == EEXIST ? kCollisionMessage : QString::fromLocal8Bit(strerror(err));
-        return r;
+    QString publishTarget = destination;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        if (publishRename(tempPath, publishTarget, &err)) {
+            published = true;
+            r.destination = publishTarget;
+            r.status = FileOps::Status::Done;
+            return r;
+        }
+        if (err != EEXIST || !ctx.retryDestination)
+            break;
+        QString next;
+        if (!ctx.retryDestination(publishTarget, &next) || next.isEmpty())
+            break;
+        publishTarget = next;
     }
-    published = true;
-    r.status = FileOps::Status::Done;
+    r.detail = err == EEXIST ? kCollisionMessage : QString::fromLocal8Bit(strerror(err));
     return r;
 }
 
@@ -582,6 +639,76 @@ bool BatchWorker::isCanceled() const
         return false;
     QMutexLocker locker(&m_state->mutex);
     return m_state->cancelRequested;
+}
+
+ConflictChoice BatchWorker::reusableDecision() const
+{
+    if (!m_state)
+        return ConflictChoice::None;
+    QMutexLocker locker(&m_state->mutex);
+    if (m_state->cancelRequested)
+        return ConflictChoice::None;
+    if (m_state->applyToRest && m_state->decision != ConflictChoice::None)
+        return m_state->decision;
+    return ConflictChoice::None;
+}
+
+ConflictChoice BatchWorker::askConflict(const QString &source, const QString &destination)
+{
+    if (!m_state)
+        return ConflictChoice::Skip;
+    {
+        QMutexLocker locker(&m_state->mutex);
+        if (m_state->cancelRequested)
+            return ConflictChoice::None;
+        m_state->decision = ConflictChoice::None;
+        m_state->decisionReady = false;
+    }
+
+    emit conflict(m_id, source, destination);
+    const auto hook = copyHook(g_conflictPendingHook);
+    if (hook)
+        hook(); // fora do mutex: o painel pode responder/chamar requestCancel
+
+    m_state->mutex.lock();
+    while (!m_state->cancelRequested && !m_state->decisionReady)
+        m_state->condition.wait(&m_state->mutex);
+    const bool canceled = m_state->cancelRequested;
+    const ConflictChoice decision = m_state->decision;
+    m_state->mutex.unlock();
+    if (canceled)
+        return ConflictChoice::None; // cancelamento tem precedência sobre a resposta
+    return decision == ConflictChoice::KeepBoth ? ConflictChoice::KeepBoth : ConflictChoice::Skip;
+}
+
+ConflictResolution BatchWorker::resolveConflict(const QString &source, const QString &destination,
+                                                bool keepBothChosen)
+{
+    ConflictResolution res;
+    res.destination = destination;
+    res.keepBoth = keepBothChosen;
+    if (!pathOccupied(destination))
+        return res;
+
+    ConflictChoice choice = keepBothChosen ? ConflictChoice::KeepBoth : reusableDecision();
+    if (choice == ConflictChoice::None && !isCanceled())
+        choice = askConflict(source, destination);
+    if (choice == ConflictChoice::None || isCanceled()) {
+        res.action = ConflictResolution::Action::Cancel;
+        return res;
+    }
+    if (choice != ConflictChoice::KeepBoth) {
+        res.action = ConflictResolution::Action::Skip;
+        return res;
+    }
+    const QString free = freeNameAfter(destination);
+    if (free.isEmpty()) {
+        res.action = ConflictResolution::Action::Fail;
+        return res;
+    }
+    res.keepBoth = true;
+    res.destination = free;
+    return res;
 }
 
 void BatchWorker::emitProgress(qint64 doneBytes, qint64 totalBytes)
@@ -628,22 +755,73 @@ void BatchWorker::run()
     }
 
     emitProgress(doneBytes, totalBytes);
+    if (m_state) {
+        QMutexLocker locker(&m_state->mutex);
+        m_state->decision = ConflictChoice::None;
+        m_state->decisionReady = false;
+        m_state->applyToRest = false; // decisão vale somente para este lote
+    }
     emit finished(m_id, results);
 }
 
 FileOps::Result BatchWorker::copyFileItem(const QString &source, const QString &destination,
-                                          qint64 &doneBytes, qint64 totalBytes)
+                                          qint64 &doneBytes, qint64 totalBytes, bool keepBothChosen)
 {
+    const auto resolution = resolveConflict(source, destination, keepBothChosen);
+    if (resolution.action == ConflictResolution::Action::Cancel) {
+        FileOps::Result canceled;
+        canceled.source = source;
+        canceled.destination = resolution.destination;
+        canceled.status = FileOps::Status::Canceled;
+        return canceled;
+    }
+    if (resolution.action == ConflictResolution::Action::Skip
+        || resolution.action == ConflictResolution::Action::Fail) {
+        FileOps::Result skipped;
+        skipped.source = source;
+        skipped.destination = resolution.destination;
+        skipped.status = resolution.action == ConflictResolution::Action::Skip
+                             ? FileOps::Status::Skipped
+                             : FileOps::Status::Failed;
+        skipped.detail = kCollisionMessage;
+        return skipped;
+    }
+
+    CollisionState collision{resolution.keepBoth, false, false};
     CopyContext ctx;
     ctx.canceled = [this] { return isCanceled(); };
     ctx.addBytes = [this, &doneBytes, totalBytes](qint64 n) {
         doneBytes += n;
         emitProgress(doneBytes, totalBytes);
     };
+    ctx.retryDestination = [this, source, &collision](const QString &occupied, QString *next) {
+        if (!collision.keepBoth) {
+            const ConflictChoice choice = askConflict(source, occupied);
+            if (choice == ConflictChoice::None) {
+                collision.canceled = true;
+                return false;
+            }
+            if (choice != ConflictChoice::KeepBoth) {
+                collision.skipped = true;
+                return false;
+            }
+            collision.keepBoth = true;
+        }
+        const QString candidate = freeNameAfter(occupied);
+        if (candidate.isEmpty())
+            return false;
+        *next = candidate;
+        return true;
+    };
 
-    FileOps::Result r = copyEntry(source, destination, ctx);
+    FileOps::Result r = copyEntry(source, resolution.destination, ctx);
     r.source = source;
-    r.destination = destination;
+    if (r.destination.isEmpty())
+        r.destination = resolution.destination;
+    if (collision.canceled)
+        r.status = FileOps::Status::Canceled;
+    else if (collision.skipped)
+        r.status = FileOps::Status::Skipped;
     if (!ctx.warnings.isEmpty()) {
         if (!r.detail.isEmpty())
             r.detail += QStringLiteral("; ");
@@ -694,10 +872,62 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
         }
     }
 
-    // Tentativa direta primeiro (mesmo filesystem).
+    const auto resolution = resolveConflict(source, destination, false);
+    r.destination = resolution.destination;
+    if (resolution.action == ConflictResolution::Action::Cancel) {
+        r.status = FileOps::Status::Canceled;
+        return r;
+    }
+    if (resolution.action == ConflictResolution::Action::Skip
+        || resolution.action == ConflictResolution::Action::Fail) {
+        r.status = resolution.action == ConflictResolution::Action::Skip
+                       ? FileOps::Status::Skipped
+                       : FileOps::Status::Failed;
+        r.detail = kCollisionMessage;
+        return r;
+    }
+
+    // Tentativa direta primeiro (mesmo filesystem); KeepBoth renomeia direto para o nome livre.
+    CollisionState collision{resolution.keepBoth, false, false};
+    QString target = resolution.destination;
     int err = 0;
-    if (publishRename(source, destination, &err)) {
-        const qint64 sz = fileSizeForProgress(destination);
+    bool published = false;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        if (publishRename(source, target, &err)) {
+            published = true;
+            r.destination = target;
+            break;
+        }
+        if (err != EEXIST)
+            break;
+        if (!collision.keepBoth) {
+            const ConflictChoice choice = askConflict(source, target);
+            if (choice == ConflictChoice::None) {
+                collision.canceled = true;
+                break;
+            }
+            if (choice != ConflictChoice::KeepBoth) {
+                collision.skipped = true;
+                break;
+            }
+            collision.keepBoth = true;
+        }
+        const QString next = freeNameAfter(target);
+        if (next.isEmpty())
+            break;
+        target = next;
+    }
+    if (collision.canceled) {
+        r.status = FileOps::Status::Canceled;
+        return r;
+    }
+    if (collision.skipped) {
+        r.status = FileOps::Status::Skipped;
+        r.detail = kCollisionMessage;
+        return r;
+    }
+    if (published) {
+        const qint64 sz = fileSizeForProgress(target);
         doneBytes += sz;
         r.bytes = sz;
         emitProgress(doneBytes, totalBytes);
@@ -714,10 +944,10 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
             return r;
         }
 
-        FileOps::Result copyRes = copyFileItem(source, destination, doneBytes, totalBytes);
+        FileOps::Result copyRes = copyFileItem(source, target, doneBytes, totalBytes,
+                                               collision.keepBoth);
         if (copyRes.status != FileOps::Status::Done) {
             copyRes.source = source;
-            copyRes.destination = destination;
             return copyRes;
         }
 

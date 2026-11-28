@@ -67,6 +67,13 @@ Q_DECLARE_METATYPE(FileOps::Result)
 Q_DECLARE_METATYPE(FileOps::Status)
 Q_DECLARE_METATYPE(QVector<FileOps::Result>)
 
+struct ConflictResolution {
+    enum class Action { Proceed, Skip, Cancel, Fail };
+    Action action = Action::Proceed;
+    QString destination;
+    bool keepBoth = false;
+};
+
 class BatchWorker : public QObject
 {
     Q_OBJECT
@@ -87,12 +94,16 @@ signals:
 private:
     FileOps::Result processItem(const QString &source, qint64 &doneBytes, qint64 totalBytes);
     FileOps::Result copyFileItem(const QString &source, const QString &destination,
-                                 qint64 &doneBytes, qint64 totalBytes);
+                                 qint64 &doneBytes, qint64 totalBytes, bool keepBothChosen = false);
     FileOps::Result moveItem(const QString &source, const QString &destination,
                              qint64 &doneBytes, qint64 totalBytes);
 
     bool isCanceled() const;
     void emitProgress(qint64 doneBytes, qint64 totalBytes);
+    ConflictChoice reusableDecision() const;
+    ConflictChoice askConflict(const QString &source, const QString &destination);
+    ConflictResolution resolveConflict(const QString &source, const QString &destination,
+                                       bool keepBothChosen);
 
     quint64 m_id = 0;
     FileOps::Request m_request;

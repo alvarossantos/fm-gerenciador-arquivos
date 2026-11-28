@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <functional>
 #include <memory>
 
 #include <fcntl.h>
@@ -101,10 +102,25 @@ struct WorkerRun {
     }
 };
 
-std::unique_ptr<WorkerRun> prepareWorker(quint64 id, const FileOps::Request &request)
+struct ConflictProbe {
+    std::atomic<int> calls{0};
+    std::atomic<bool> release{false};
+};
+
+void installConflictProbe(ConflictProbe &probe)
+{
+    setConflictPendingHookForTests([&probe] {
+        probe.calls.fetch_add(1);
+        for (int i = 0; i < 2000 && !probe.release.load(); ++i)
+            QThread::msleep(1);
+    });
+}
+
+std::unique_ptr<WorkerRun> prepareWorker(quint64 id, const FileOps::Request &request,
+                                         std::shared_ptr<BatchState> state = {})
 {
     auto run = std::make_unique<WorkerRun>();
-    run->state = std::make_shared<BatchState>();
+    run->state = state ? state : std::make_shared<BatchState>();
     run->worker = new BatchWorker(id, request, run->state);
     run->worker->moveToThread(&run->thread);
     QObject::connect(&run->thread, &QThread::started, run->worker, &BatchWorker::run);
@@ -141,6 +157,13 @@ private slots:
     void readOnlyFolderCollisionRemovesStagingWithoutTouchingDestination();
     void exdevMoveOfReadOnlyFolderRemovesSource();
     void folderIntoItselfThroughSymlinkIsRejected();
+    void conflictWaitsThenSkipContinuesBatch();
+    void cancelWhileWaitingForConflictWakesWorker();
+    void keepBothRaceRetriesAndReportsEffectiveName();
+    void keepBothRaceWithBrokenSymlinkDestination();
+    void destinationCreatedDuringCopyTriggersConflict();
+    void keepBothSameFilesystemRenamesDirectlyWithoutTemp();
+    void applyToRestIsScopedToOneBatch();
 };
 
 void OperationsTest::copyPublishesOnlyAfterFullChunkedCopy()
@@ -378,6 +401,9 @@ void OperationsTest::publishHookFalseWithEexistReportsCollision()
     req.sources = QStringList{src};
 
     auto run = prepareWorker(5, req);
+    setConflictPendingHookForTests(
+        [state = run->state] { FileOps::answerConflict(state, ConflictChoice::Skip, false); });
+    const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
     QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
     startWorker(*run);
     QVERIFY(finishedSpy.wait(10000));
@@ -387,7 +413,7 @@ void OperationsTest::publishHookFalseWithEexistReportsCollision()
     QCOMPARE(finishedSpy.count(), 1);
     const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
     QCOMPARE(results.size(), 1);
-    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QCOMPARE(results.at(0).status, FileOps::Status::Skipped);
     QCOMPARE(results.at(0).detail, QStringLiteral("Já existe um arquivo com esse nome. Escolha outro nome."));
     QVERIFY(!QFileInfo::exists(dstDir.filePath(QStringLiteral("colide.txt"))));
     QVERIFY(!hasLeftoverTemp(dstDir.path()));
@@ -936,6 +962,9 @@ void OperationsTest::readOnlyFolderCollisionRemovesStagingWithoutTouchingDestina
     req.sources = QStringList{srcDir};
 
     auto run = prepareWorker(19, req);
+    setConflictPendingHookForTests(
+        [state = run->state] { FileOps::answerConflict(state, ConflictChoice::Skip, false); });
+    const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
     QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
     startWorker(*run);
     QVERIFY(finishedSpy.wait(10000));
@@ -944,7 +973,7 @@ void OperationsTest::readOnlyFolderCollisionRemovesStagingWithoutTouchingDestina
 
     const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
     QCOMPARE(results.size(), 1);
-    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QCOMPARE(results.at(0).status, FileOps::Status::Skipped);
     QCOMPARE(results.at(0).detail, QStringLiteral("Já existe um arquivo com esse nome. Escolha outro nome."));
     QCOMPARE(fileContents(existing + QStringLiteral("/preexisting.txt")), QByteArray("destino-original"));
     QCOMPARE(fileContents(srcDir + QStringLiteral("/child.bin")), payload);
@@ -1051,6 +1080,428 @@ void OperationsTest::folderIntoItselfThroughSymlinkIsRejected()
     QCOMPARE(chunks, 0);
     QCOMPARE(fileContents(srcDir + QStringLiteral("/child/file.txt")), payload);
     QVERIFY(!hasLeftoverTemp(srcRoot.path()));
+}
+
+void OperationsTest::conflictWaitsThenSkipContinuesBatch()
+{
+    QTemporaryDir srcDir;
+    QTemporaryDir dstDir;
+    QVERIFY(srcDir.isValid());
+    QVERIFY(dstDir.isValid());
+
+    const QByteArray payloadA("origem-a");
+    const QByteArray payloadB("origem-b");
+    const QByteArray preexisting("destino-original");
+    const QString srcA = srcDir.filePath(QStringLiteral("a.txt"));
+    const QString srcB = srcDir.filePath(QStringLiteral("b.txt"));
+    QVERIFY(writePayload(srcA, payloadA));
+    QVERIFY(writePayload(srcB, payloadB));
+    const QString destA = dstDir.filePath(QStringLiteral("a.txt"));
+    QVERIFY(writePayload(destA, preexisting));
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = dstDir.path();
+    req.sources = QStringList{srcA, srcB};
+
+    auto run = prepareWorker(30, req);
+    ConflictProbe probe;
+    installConflictProbe(probe);
+    const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
+    const auto releaseProbe = qScopeGuard([&probe] { probe.release.store(true); });
+
+    QSignalSpy conflictSpy(run->worker, &BatchWorker::conflict);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QTRY_VERIFY_WITH_TIMEOUT(probe.calls.load() >= 1, 3000);
+    QCOMPARE(probe.calls.load(), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(conflictSpy.count() == 1, 1000);
+    QCOMPARE(conflictSpy.at(0).at(1).toString(), srcA);
+    QCOMPARE(conflictSpy.at(0).at(2).toString(), destA);
+
+    // O worker está parado: nada é publicado nem removido até a resposta.
+    QCOMPARE(finishedSpy.count(), 0);
+    QCOMPARE(fileContents(destA), preexisting);
+    QCOMPARE(fileContents(srcA), payloadA);
+    QVERIFY(!hasLeftoverTemp(dstDir.path()));
+
+    FileOps::answerConflict(run->state, ConflictChoice::Skip, false);
+    probe.release.store(true);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QCOMPARE(finishedSpy.count(), 1);
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 2);
+    QCOMPARE(results.at(0).status, FileOps::Status::Skipped);
+    QCOMPARE(results.at(1).status, FileOps::Status::Done);
+    QCOMPARE(fileContents(destA), preexisting);
+    QCOMPARE(fileContents(srcA), payloadA);
+    QCOMPARE(fileContents(dstDir.filePath(QStringLiteral("b.txt"))), payloadB);
+    QVERIFY(!QFileInfo::exists(dstDir.filePath(QStringLiteral("a (2).txt"))));
+    QVERIFY(!hasLeftoverTemp(dstDir.path()));
+}
+
+void OperationsTest::cancelWhileWaitingForConflictWakesWorker()
+{
+    QTemporaryDir srcDir;
+    QTemporaryDir dstDir;
+    QVERIFY(srcDir.isValid());
+    QVERIFY(dstDir.isValid());
+
+    const QByteArray payload("origem-intacta");
+    const QByteArray preexisting("destino-original");
+    const QString src = srcDir.filePath(QStringLiteral("wait.txt"));
+    QVERIFY(writePayload(src, payload));
+    const QString dest = dstDir.filePath(QStringLiteral("wait.txt"));
+    QVERIFY(writePayload(dest, preexisting));
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = dstDir.path();
+    req.sources = QStringList{src};
+
+    auto run = prepareWorker(31, req);
+    ConflictProbe probe;
+    installConflictProbe(probe);
+    const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
+    const auto releaseProbe = qScopeGuard([&probe] { probe.release.store(true); });
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *) {
+        ++publishes;
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QTRY_VERIFY_WITH_TIMEOUT(probe.calls.load() >= 1, 3000);
+    QCOMPARE(finishedSpy.count(), 0);
+
+    FileOps::requestCancel(run->state);
+    probe.release.store(true);
+    QVERIFY(finishedSpy.wait(10000)); // sem publicação a espera teria durado mais que o timeout
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Canceled);
+    QCOMPARE(publishes, 0);
+    QCOMPARE(fileContents(src), payload);
+    QCOMPARE(fileContents(dest), preexisting);
+    QVERIFY(!hasLeftoverTemp(dstDir.path()));
+}
+
+void OperationsTest::keepBothRaceRetriesAndReportsEffectiveName()
+{
+    QTemporaryDir srcDir;
+    QTemporaryDir dstDir;
+    QVERIFY(srcDir.isValid());
+    QVERIFY(dstDir.isValid());
+
+    const QByteArray payload("origem");
+    const QByteArray preexisting("destino-original");
+    const QString src = srcDir.filePath(QStringLiteral("item.txt"));
+    QVERIFY(writePayload(src, payload));
+    const QString dest = dstDir.filePath(QStringLiteral("item.txt"));
+    QVERIFY(writePayload(dest, preexisting));
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = dstDir.path();
+    req.sources = QStringList{src};
+
+    auto run = prepareWorker(32, req);
+    ConflictProbe probe;
+    installConflictProbe(probe);
+    const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
+    const auto releaseProbe = qScopeGuard([&probe] { probe.release.store(true); });
+
+    QStringList attempted;
+    setPublishHookForTests([&attempted](const QString &, const QString &to, int *errorCode) {
+        attempted << to;
+        if (QFileInfo(to).fileName() == QStringLiteral("item (2).txt")) {
+            if (errorCode)
+                *errorCode = EEXIST;
+            return false; // outra processo tomou o primeiro nome livre
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    QSignalSpy conflictSpy(run->worker, &BatchWorker::conflict);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QTRY_VERIFY_WITH_TIMEOUT(probe.calls.load() >= 1, 3000);
+    QCOMPARE(conflictSpy.count(), 1);
+    FileOps::answerConflict(run->state, ConflictChoice::KeepBoth, false);
+    probe.release.store(true);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+    QCOMPARE(results.at(0).destination, dstDir.filePath(QStringLiteral("item (3).txt")));
+    QVERIFY(attempted.contains(dstDir.filePath(QStringLiteral("item (2).txt"))));
+    QVERIFY(attempted.contains(dstDir.filePath(QStringLiteral("item (3).txt"))));
+    QCOMPARE(fileContents(results.at(0).destination), payload);
+    QCOMPARE(fileContents(dest), preexisting);
+    QCOMPARE(fileContents(src), payload);
+    QVERIFY(!hasLeftoverTemp(dstDir.path()));
+}
+
+void OperationsTest::keepBothRaceWithBrokenSymlinkDestination()
+{
+    QTemporaryDir srcDir;
+    QTemporaryDir dstDir;
+    QVERIFY(srcDir.isValid());
+    QVERIFY(dstDir.isValid());
+
+    const QByteArray payload("origem");
+    const QByteArray brokenTarget("nao-existe");
+    const QString src = srcDir.filePath(QStringLiteral("link.txt"));
+    QVERIFY(writePayload(src, payload));
+    const QString dest = dstDir.filePath(QStringLiteral("link.txt"));
+    QCOMPARE(::symlink(brokenTarget.constData(), QFile::encodeName(dest).constData()), 0);
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = dstDir.path();
+    req.sources = QStringList{src};
+
+    auto run = prepareWorker(33, req);
+    ConflictProbe probe;
+    installConflictProbe(probe);
+    const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
+    const auto releaseProbe = qScopeGuard([&probe] { probe.release.store(true); });
+
+    QSignalSpy conflictSpy(run->worker, &BatchWorker::conflict);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QTRY_VERIFY_WITH_TIMEOUT(probe.calls.load() >= 1, 3000);
+    QCOMPARE(conflictSpy.count(), 1);
+    QCOMPARE(conflictSpy.at(0).at(2).toString(), dest);
+    FileOps::answerConflict(run->state, ConflictChoice::KeepBoth, false);
+    probe.release.store(true);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+    QCOMPARE(results.at(0).destination, dstDir.filePath(QStringLiteral("link (2).txt")));
+    QCOMPARE(fileContents(results.at(0).destination), payload);
+    QVERIFY(QFileInfo(dest).isSymLink());
+    QCOMPARE(linkTarget(dest), brokenTarget);
+    QVERIFY(!hasLeftoverTemp(dstDir.path()));
+}
+
+void OperationsTest::destinationCreatedDuringCopyTriggersConflict()
+{
+    QTemporaryDir srcDir;
+    QTemporaryDir dstDir;
+    QVERIFY(srcDir.isValid());
+    QVERIFY(dstDir.isValid());
+
+    QByteArray payload(2 * 1024 * 1024 + 17, '\0');
+    for (int i = 0; i < payload.size(); ++i)
+        payload[i] = char(i % 251);
+    const QString src = srcDir.filePath(QStringLiteral("race.bin"));
+    QVERIFY(writePayload(src, payload));
+    const QString dest = dstDir.filePath(QStringLiteral("race.bin"));
+    const QByteArray arrived("criado-durante-copia");
+
+    std::atomic<bool> createdOnce{false};
+    setAfterChunkHookForTests([&] {
+        if (createdOnce.exchange(true))
+            return;
+        writePayload(dest, arrived);
+    });
+    const auto resetChunk = qScopeGuard([] { setAfterChunkHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = dstDir.path();
+    req.sources = QStringList{src};
+
+    auto run = prepareWorker(34, req);
+    ConflictProbe probe;
+    installConflictProbe(probe);
+    const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
+    const auto releaseProbe = qScopeGuard([&probe] { probe.release.store(true); });
+
+    QSignalSpy conflictSpy(run->worker, &BatchWorker::conflict);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QTRY_VERIFY_WITH_TIMEOUT(probe.calls.load() >= 1, 5000);
+    QVERIFY(createdOnce.load());
+    QTRY_VERIFY_WITH_TIMEOUT(conflictSpy.count() == 1, 1000);
+    QCOMPARE(conflictSpy.at(0).at(2).toString(), dest);
+    QCOMPARE(finishedSpy.count(), 0);
+    QCOMPARE(fileContents(dest), arrived);
+    QCOMPARE(fileContents(src), payload);
+
+    FileOps::answerConflict(run->state, ConflictChoice::Skip, false);
+    probe.release.store(true);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Skipped);
+    QCOMPARE(fileContents(dest), arrived);
+    QCOMPARE(fileContents(src), payload);
+    QVERIFY(!hasLeftoverTemp(dstDir.path()));
+}
+
+void OperationsTest::keepBothSameFilesystemRenamesDirectlyWithoutTemp()
+{
+    QTemporaryDir srcDir;
+    QTemporaryDir dstDir;
+    QVERIFY(srcDir.isValid());
+    QVERIFY(dstDir.isValid());
+
+    const QByteArray payload("mover-direto");
+    const QByteArray preexisting("destino-original");
+    const QString src = srcDir.filePath(QStringLiteral("move.txt"));
+    QVERIFY(writePayload(src, payload));
+    const QString dest = dstDir.filePath(QStringLiteral("move.txt"));
+    QVERIFY(writePayload(dest, preexisting));
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstDir.path();
+    req.sources = QStringList{src};
+
+    auto run = prepareWorker(35, req);
+    ConflictProbe probe;
+    installConflictProbe(probe);
+    const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
+    const auto releaseProbe = qScopeGuard([&probe] { probe.release.store(true); });
+
+    QStringList attempted;
+    setPublishHookForTests([&attempted](const QString &from, const QString &to, int *) {
+        attempted << from + QStringLiteral(" -> ") + to;
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    int removals = 0;
+    setRemoveSourceHookForTests([&removals](const QString &) {
+        ++removals;
+        return true;
+    });
+    const auto resetRemove = qScopeGuard([] { setRemoveSourceHookForTests({}); });
+
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QTRY_VERIFY_WITH_TIMEOUT(probe.calls.load() >= 1, 3000);
+    FileOps::answerConflict(run->state, ConflictChoice::KeepBoth, false);
+    probe.release.store(true);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+    const QString effective = dstDir.filePath(QStringLiteral("move (2).txt"));
+    QCOMPARE(results.at(0).destination, effective);
+    QCOMPARE(attempted.size(), 1);
+    QCOMPARE(attempted.at(0), src + QStringLiteral(" -> ") + effective);
+    QCOMPARE(removals, 0);
+    QCOMPARE(fileContents(effective), payload);
+    QCOMPARE(fileContents(dest), preexisting);
+    QVERIFY(!QFileInfo::exists(src));
+    QVERIFY(!hasLeftoverTemp(dstDir.path()));
+}
+
+void OperationsTest::applyToRestIsScopedToOneBatch()
+{
+    QTemporaryDir srcDir;
+    QTemporaryDir dstDir;
+    QVERIFY(srcDir.isValid());
+    QVERIFY(dstDir.isValid());
+
+    const QByteArray first("primeiro");
+    const QByteArray second("segundo");
+    const QByteArray third("terceiro");
+    const QByteArray preexisting("destino-original");
+    const QString srcA = srcDir.filePath(QStringLiteral("one.txt"));
+    const QString srcB = srcDir.filePath(QStringLiteral("two.txt"));
+    const QString srcC = srcDir.filePath(QStringLiteral("three.txt"));
+    QVERIFY(writePayload(srcA, first));
+    QVERIFY(writePayload(srcB, second));
+    QVERIFY(writePayload(srcC, third));
+    QVERIFY(writePayload(dstDir.filePath(QStringLiteral("one.txt")), preexisting));
+    QVERIFY(writePayload(dstDir.filePath(QStringLiteral("two.txt")), preexisting));
+    QVERIFY(writePayload(dstDir.filePath(QStringLiteral("three.txt")), preexisting));
+
+    FileOps::Request batch1;
+    batch1.kind = FileOps::Kind::Copy;
+    batch1.destinationDir = dstDir.path();
+    batch1.sources = QStringList{srcA, srcB};
+
+    ConflictProbe probe;
+    installConflictProbe(probe);
+    const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
+    const auto releaseProbe = qScopeGuard([&probe] { probe.release.store(true); });
+
+    auto run = prepareWorker(36, batch1);
+    QSignalSpy conflictSpy1(run->worker, &BatchWorker::conflict);
+    QSignalSpy finishedSpy1(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QTRY_VERIFY_WITH_TIMEOUT(probe.calls.load() >= 1, 3000);
+    QCOMPARE(conflictSpy1.count(), 1);
+    FileOps::answerConflict(run->state, ConflictChoice::KeepBoth, true);
+    probe.release.store(true);
+    QVERIFY(finishedSpy1.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QCOMPARE(probe.calls.load(), 1); // o segundo item não pergunta novamente
+    const auto results1 = finishedSpy1.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results1.size(), 2);
+    QCOMPARE(results1.at(0).status, FileOps::Status::Done);
+    QCOMPARE(results1.at(1).status, FileOps::Status::Done);
+    QCOMPARE(results1.at(0).destination, dstDir.filePath(QStringLiteral("one (2).txt")));
+    QCOMPARE(results1.at(1).destination, dstDir.filePath(QStringLiteral("two (2).txt")));
+    {
+        QMutexLocker locker(&run->state->mutex);
+        QVERIFY(!run->state->applyToRest);
+    }
+
+    probe.release.store(false);
+    FileOps::Request batch2;
+    batch2.kind = FileOps::Kind::Copy;
+    batch2.destinationDir = dstDir.path();
+    batch2.sources = QStringList{srcC};
+
+    auto next = prepareWorker(37, batch2, run->state);
+    QSignalSpy conflictSpy2(next->worker, &BatchWorker::conflict);
+    QSignalSpy finishedSpy2(next->worker, &BatchWorker::finished);
+    startWorker(*next);
+    QTRY_VERIFY_WITH_TIMEOUT(probe.calls.load() >= 2, 3000);
+    QCOMPARE(conflictSpy2.count(), 1);
+    FileOps::answerConflict(next->state, ConflictChoice::Skip, false);
+    probe.release.store(true);
+    QVERIFY(finishedSpy2.wait(10000));
+    next->thread.quit();
+    next->thread.wait(5000);
+
+    const auto results2 = finishedSpy2.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results2.size(), 1);
+    QCOMPARE(results2.at(0).status, FileOps::Status::Skipped);
+    QVERIFY(!QFileInfo::exists(dstDir.filePath(QStringLiteral("three (2).txt"))));
+    QCOMPARE(fileContents(dstDir.filePath(QStringLiteral("three.txt"))), preexisting);
+    QVERIFY(!hasLeftoverTemp(dstDir.path()));
 }
 
 QTEST_MAIN(OperationsTest)
