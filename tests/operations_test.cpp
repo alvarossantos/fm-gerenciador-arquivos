@@ -9,11 +9,15 @@
 #include <QDockWidget>
 #include <QFile>
 #include <QFileInfo>
+#include <QLabel>
+#include <QMainWindow>
 #include <QMimeData>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QSignalSpy>
+#include <QStorageInfo>
 #include <QTemporaryDir>
+#include <QTabWidget>
 #include <QThread>
 
 #include <atomic>
@@ -196,6 +200,8 @@ private slots:
     void batchFinishedSlotCanRestartSameSource();
     void startDuringShutdownIsRejected();
     void shutdownFinishedEmittedOnceWhenRequestedFromBatchFinished();
+    void mixedBatchDoneSkippedCanceledWithPerItemSummary();
+    void realCrossFilesystemRoundTripWhenOptedIn();
 };
 
 void OperationsTest::copyPublishesOnlyAfterFullChunkedCopy()
@@ -2202,6 +2208,205 @@ void OperationsTest::shutdownFinishedEmittedOnceWhenRequestedFromBatchFinished()
     QCOMPARE(results.at(0).status, FileOps::Status::Done);
     QCOMPARE(shutdownSpy.count(), 1); // requestShutdown() e onWorkerFinished() não duplicam
     QVERIFY(!manager.hasActiveBatches());
+}
+
+void OperationsTest::mixedBatchDoneSkippedCanceledWithPerItemSummary()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QByteArray donePayload("item-concluido");
+    QByteArray canceledPayload(2 * 1024 * 1024 + 17, '\0');
+    for (int i = 0; i < canceledPayload.size(); ++i)
+        canceledPayload[i] = char(i % 251);
+    const QString srcDone = srcRoot.filePath(QStringLiteral("done.txt"));
+    const QString srcConflict = srcRoot.filePath(QStringLiteral("conflict.txt"));
+    const QString srcCanceled = srcRoot.filePath(QStringLiteral("canceled.bin"));
+    QVERIFY(writePayload(srcDone, donePayload));
+    QVERIFY(writePayload(srcConflict, QByteArray("origem-conflito")));
+    QVERIFY(writePayload(srcCanceled, canceledPayload));
+    const QString dstConflict = dstRoot.filePath(QStringLiteral("conflict.txt"));
+    QVERIFY(writePayload(dstConflict, QByteArray("destino-original")));
+
+    QMainWindow window;
+    auto *tabs = new QTabWidget(&window);
+    tabs->addTab(new QWidget(tabs), QStringLiteral("Origem"));
+    tabs->addTab(new QWidget(tabs), QStringLiteral("Destino"));
+    window.setCentralWidget(tabs);
+    window.show();
+
+    OperationsManager manager;
+    auto *panel = qobject_cast<QDockWidget *>(manager.panelWidget());
+    QVERIFY(panel != nullptr);
+    window.addDockWidget(Qt::BottomDockWidgetArea, panel);
+    panel->setVisible(true);
+    QVERIFY(panel->isVisible());
+
+    ConflictProbe probe;
+    installConflictProbe(probe);
+    const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
+
+    std::atomic<quint64> batchId{0};
+    std::atomic<bool> conflictAnswered{false};
+    std::atomic<bool> cancelRequested{false};
+    setAfterChunkHookForTests([&] {
+        if (!conflictAnswered.load() || cancelRequested.exchange(true))
+            return;
+        // O cancelamento é feito na thread da interface para não tocar o hash do gerente
+        // a partir do worker; a chamada bloqueante sincroniza o hook com o estado do lote.
+        const quint64 id = batchId.load();
+        if (QThread::currentThread() == manager.thread()) {
+            manager.cancel(id);
+        } else {
+            QMetaObject::invokeMethod(&manager, [&manager, id] { manager.cancel(id); },
+                                      Qt::BlockingQueuedConnection);
+        }
+    });
+    const auto resetChunk = qScopeGuard([] { setAfterChunkHookForTests({}); });
+
+    FileOps::Request request;
+    request.kind = FileOps::Kind::Copy;
+    request.destinationDir = dstRoot.path();
+    request.sources = QStringList{srcDone, srcConflict, srcCanceled};
+
+    QSignalSpy finishedSpy(&manager, &OperationsManager::batchFinished);
+    const quint64 id = manager.start(request);
+    batchId.store(id);
+    QVERIFY(id > 0);
+
+    QTRY_VERIFY_WITH_TIMEOUT(probe.calls.load() >= 1, 3000);
+    auto *skip = panel->findChild<QAbstractButton *>(QStringLiteral("conflictSkip-1"));
+    QVERIFY(skip != nullptr);
+    QVERIFY(skip->isEnabled());
+    QCOMPARE(fileContents(dstRoot.filePath(QStringLiteral("done.txt"))), donePayload);
+    QCOMPARE(fileContents(dstConflict), QByteArray("destino-original"));
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("canceled.bin"))));
+
+    conflictAnswered.store(true);
+    skip->click();
+    probe.release.store(true);
+
+    QVERIFY(finishedSpy.wait(10000));
+    QCOMPARE(finishedSpy.count(), 1);
+    bool finished = false;
+    const auto results = resultsForBatch(finishedSpy, id, &finished);
+    QVERIFY(finished);
+    QCOMPARE(results.size(), 3);
+    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+    QCOMPARE(results.at(1).status, FileOps::Status::Skipped);
+    QCOMPARE(results.at(1).detail, QStringLiteral("Já existe um arquivo com esse nome. Escolha outro nome."));
+    QCOMPARE(results.at(2).status, FileOps::Status::Canceled);
+
+    QCOMPARE(fileContents(dstRoot.filePath(QStringLiteral("done.txt"))), donePayload);
+    QCOMPARE(fileContents(dstConflict), QByteArray("destino-original"));
+    QCOMPARE(fileContents(srcConflict), QByteArray("origem-conflito"));
+    QCOMPARE(fileContents(srcCanceled), canceledPayload);
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("canceled.bin"))));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+    QVERIFY(!manager.hasActiveBatches());
+
+    const auto panelText = [panel] {
+        QStringList lines;
+        for (QLabel *label : panel->findChildren<QLabel *>())
+            lines << label->text();
+        return lines.join(QLatin1Char('\n'));
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(panelText().contains(QStringLiteral("concluído: done.txt")), 3000);
+    QVERIFY(panelText().contains(QStringLiteral("pulado: conflict.txt")));
+    QVERIFY(panelText().contains(QStringLiteral("cancelado: canceled.bin")));
+
+    tabs->setCurrentIndex(1);
+    QCOMPARE(tabs->currentIndex(), 1);
+    QVERIFY(panel->isVisible());
+    const QString afterSwitch = panelText();
+    QVERIFY(afterSwitch.contains(QStringLiteral("concluído: done.txt")));
+    QVERIFY(afterSwitch.contains(QStringLiteral("pulado: conflict.txt")));
+    QVERIFY(afterSwitch.contains(QStringLiteral("cancelado: canceled.bin")));
+
+    tabs->setCurrentIndex(0);
+    QCOMPARE(panelText(), afterSwitch);
+}
+
+void OperationsTest::realCrossFilesystemRoundTripWhenOptedIn()
+{
+    if (qEnvironmentVariableIntValue("FM_CROSS_FS_TEST") != 1) {
+        qInfo() << "verificação real de EXDEV pendente";
+        return;
+    }
+
+    const QFileInfo shm(QStringLiteral("/dev/shm"));
+    if (!shm.isDir() || !shm.isWritable()) {
+        qInfo() << "verificação real de EXDEV pendente: /dev/shm ausente ou sem permissão";
+        return;
+    }
+
+    QTemporaryDir srcDir;
+    QVERIFY(srcDir.isValid());
+    QTemporaryDir dstDir(QStringLiteral("/dev/shm/fm-crossfs-XXXXXX"));
+    if (!dstDir.isValid()) {
+        qInfo() << "verificação real de EXDEV pendente: não foi possível criar diretório em /dev/shm";
+        return;
+    }
+
+    const QStorageInfo srcStorage(srcDir.path());
+    const QStorageInfo dstStorage(dstDir.path());
+    if (!srcStorage.isValid() || !dstStorage.isValid()
+        || srcStorage.device() == dstStorage.device()) {
+        qInfo() << "verificação real de EXDEV pendente: mesmo dispositivo ou volume inválido"
+                << srcStorage.device() << dstStorage.device();
+        return;
+    }
+    qInfo() << "EXDEV real:" << srcStorage.device() << "→" << dstStorage.device();
+
+    QByteArray payload(2 * 1024 * 1024 + 11, '\0');
+    for (int i = 0; i < payload.size(); ++i)
+        payload[i] = char(i % 251);
+    const QString source = srcDir.filePath(QStringLiteral("cross.bin"));
+    QVERIFY(writePayload(source, payload));
+
+    FileOps::Request outgoing;
+    outgoing.kind = FileOps::Kind::Move;
+    outgoing.destinationDir = dstDir.path();
+    outgoing.sources = QStringList{source};
+
+    auto first = prepareWorker(40, outgoing);
+    QSignalSpy firstSpy(first->worker, &BatchWorker::finished);
+    startWorker(*first);
+    QVERIFY(firstSpy.wait(20000));
+    first->thread.quit();
+    first->thread.wait(5000);
+
+    QCOMPARE(firstSpy.count(), 1);
+    const auto firstResults = firstSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(firstResults.size(), 1);
+    QCOMPARE(firstResults.at(0).status, FileOps::Status::Done);
+    const QString arrived = dstDir.filePath(QStringLiteral("cross.bin"));
+    QCOMPARE(fileContents(arrived), payload);
+    QVERIFY(!QFileInfo::exists(source));
+    QVERIFY(!hasLeftoverTemp(dstDir.path()));
+
+    FileOps::Request returning;
+    returning.kind = FileOps::Kind::Move;
+    returning.destinationDir = srcDir.path();
+    returning.sources = QStringList{arrived};
+
+    auto second = prepareWorker(41, returning);
+    QSignalSpy secondSpy(second->worker, &BatchWorker::finished);
+    startWorker(*second);
+    QVERIFY(secondSpy.wait(20000));
+    second->thread.quit();
+    second->thread.wait(5000);
+
+    QCOMPARE(secondSpy.count(), 1);
+    const auto secondResults = secondSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(secondResults.size(), 1);
+    QCOMPARE(secondResults.at(0).status, FileOps::Status::Done);
+    QCOMPARE(fileContents(source), payload);
+    QVERIFY(!QFileInfo::exists(arrived));
+    QVERIFY(!hasLeftoverTemp(srcDir.path()));
+    QVERIFY(!hasLeftoverTemp(dstDir.path()));
 }
 
 QTEST_MAIN(OperationsTest)
