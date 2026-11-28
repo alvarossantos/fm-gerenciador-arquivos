@@ -117,12 +117,16 @@ private:
     void newFile(const QString &suggested, const QString &content = QString(), bool executable = false);
     void newFromTemplate(const QString &templatePath);
 
+    enum class BsdtarOperation { Extract, Compress };
     void compress(const QStringList &paths);
     void extract(const QString &archive, bool intoFolder);
     QProcess *runBsdtar(const QStringList &args, const QString &okMessage,
                         QProgressDialog *progress = nullptr, const QString &scratch = QString(),
                         std::function<bool()> publish = {},
-                        const std::shared_ptr<bool> &keepScratch = {});
+                        const std::shared_ptr<bool> &keepScratch = {},
+                        BsdtarOperation operation = BsdtarOperation::Extract,
+                        std::function<void()> removeScratch = {},
+                        const std::shared_ptr<bool> &canceled = nullptr);
 
     QFileSystemModel *m_model;
     ThumbnailProxy *m_proxy;

@@ -241,6 +241,7 @@ void installFakeBsdtar(const QString &dir, const QString &mode)
         "  fail) echo erro-simulado >&2; exit 1 ;;\n"
         "  slow) exec sleep 30 ;;\n"
         "  later) sleep 1; exit 0 ;;\n"
+        "  race) printf 'concorrente\\n' > \"$FM_FAKE_DEST\"; sleep 1; exit 0 ;;\n"
         "  shortslow) sleep 3; exit 0 ;;\n"
         "  two) exit 0 ;;\n"
         "esac\n").arg(mode);
@@ -259,6 +260,15 @@ QStringList scratchDirs(const QString &parent)
     return out;
 }
 
+QStringList tempArchives(const QString &dir)
+{
+    QStringList out;
+    for (const QString &name : QDir(dir).entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot))
+        if (name.startsWith(QStringLiteral(".fm-compress-")))
+            out << name;
+    return out;
+}
+
 QModelIndex findRowNamed(QTreeView *view, const QString &name)
 {
     for (int r = 0; r < view->model()->rowCount(view->rootIndex()); ++r) {
@@ -267,6 +277,20 @@ QModelIndex findRowNamed(QTreeView *view, const QString &name)
             return i;
     }
     return QModelIndex();
+}
+
+void triggerCompress(QTreeView *view, const QString &sourceName, const QString &archiveName)
+{
+    runMenuAction(QStringList{ QStringLiteral("Compactar…") }, {}, [archiveName] {
+        QInputDialog *dialog = nullptr;
+        for (QWidget *widget : qApp->topLevelWidgets())
+            if ((dialog = qobject_cast<QInputDialog *>(widget))) break;
+        if (!dialog) return;
+        if (auto *combo = dialog->findChild<QComboBox *>()) combo->setCurrentText(QStringLiteral("zip"));
+        dialog->accept();
+        QTimer::singleShot(0, [archiveName] { acceptName(archiveName); });
+    });
+    openContextMenu(view, findRowNamed(view, sourceName));
 }
 
 void triggerOnRow(QTreeView *view, const QModelIndex &row, const QString &label)
@@ -411,6 +435,11 @@ private slots:
     void extractionFailureDoesNotPublishFolder();
     void compressRejectsIncompatibleSuffix();
     void compressPassesLeadingDashAfterDoubleDash();
+    void compressSuccessPublishesTemporaryArchive();
+    void compressFailureRemovesTemporaryArchive();
+    void compressCancelRemovesTemporaryArchive();
+    void compressCollisionBeforeStartPreservesExistingFile();
+    void compressCollisionDuringRunPreservesExistingFile();
     void extractionCancelRemovesTemporaryFolder();
     void extractionSuccessPublishesFolder();
     void extractHereFailureLeavesCurrentFolderUntouched();
@@ -2320,6 +2349,59 @@ void FileTabTest::compressPassesLeadingDashAfterDoubleDash()
     QVERIFY(separator >= 0);
     QVERIFY(separator + 1 < args.size());
     QCOMPARE(args.at(separator + 1), QStringLiteral("-inicio.txt"));
+}
+
+void FileTabTest::compressSuccessPublishesTemporaryArchive()
+{
+    QTemporaryDir dir; QVERIFY(dir.isValid());
+    const QString root = QDir(dir.path()).filePath("root"); QDir().mkpath(root);
+    QFile src(QDir(root).filePath("alpha.txt")); QVERIFY(src.open(QIODevice::WriteOnly)); src.write("alpha\n"); src.close();
+    const QString bin = QDir(dir.path()).filePath("bin"); installFakeBsdtar(bin, "later");
+    const QByteArray oldPath = qgetenv("PATH"); qputenv("PATH", bin.toUtf8() + ":" + oldPath);
+    QScopeGuard restore([oldPath] { qputenv("PATH", oldPath); });
+    QString status; FileTab tab(root); QObject::connect(&tab, &FileTab::statusMessage, &tab, [&](const QString &s) { status=s; });
+    tab.show(); QVERIFY(QTest::qWaitForWindowExposed(&tab)); auto *view=tab.findChild<QTreeView *>(); QVERIFY(view);
+    QTRY_VERIFY(findRowNamed(view,"alpha.txt").isValid()); triggerCompress(view,"alpha.txt","pacote.zip");
+    QTRY_COMPARE_WITH_TIMEOUT(tempArchives(root).size(),1,3000);
+    QTRY_COMPARE_WITH_TIMEOUT(status,QString("Criado: pacote.zip"),5000);
+    const QFileInfo final(QDir(root).filePath("pacote.zip")); QVERIFY(final.isFile()); QVERIFY(!final.isSymLink()); QVERIFY(tempArchives(root).isEmpty());
+}
+
+void FileTabTest::compressFailureRemovesTemporaryArchive()
+{
+    QTemporaryDir dir; QVERIFY(dir.isValid()); const QString root=QDir(dir.path()).filePath("root"); QDir().mkpath(root);
+    QFile src(QDir(root).filePath("alpha.txt")); QVERIFY(src.open(QIODevice::WriteOnly)); src.write("a"); src.close();
+    const QString bin=QDir(dir.path()).filePath("bin"); installFakeBsdtar(bin,"fail"); const QByteArray oldPath=qgetenv("PATH"); qputenv("PATH",bin.toUtf8()+":"+oldPath); QScopeGuard restore([oldPath]{qputenv("PATH",oldPath);});
+    QString status; FileTab tab(root); QObject::connect(&tab,&FileTab::statusMessage,&tab,[&](const QString&s){status=s;}); tab.show(); QVERIFY(QTest::qWaitForWindowExposed(&tab)); auto *view=tab.findChild<QTreeView *>(); QVERIFY(view); QTRY_VERIFY(findRowNamed(view,"alpha.txt").isValid()); triggerCompress(view,"alpha.txt","pacote.zip");
+    QTRY_VERIFY_WITH_TIMEOUT(status.startsWith("Falhou:"),5000); QVERIFY(!QFileInfo::exists(QDir(root).filePath("pacote.zip"))); QVERIFY(tempArchives(root).isEmpty());
+}
+
+void FileTabTest::compressCancelRemovesTemporaryArchive()
+{
+    QTemporaryDir dir; QVERIFY(dir.isValid()); const QString root=QDir(dir.path()).filePath("root"); QDir().mkpath(root);
+    QFile src(QDir(root).filePath("alpha.txt")); QVERIFY(src.open(QIODevice::WriteOnly)); src.write("a"); src.close();
+    const QString bin=QDir(dir.path()).filePath("bin"); installFakeBsdtar(bin,"slow"); const QByteArray oldPath=qgetenv("PATH"); qputenv("PATH",bin.toUtf8()+":"+oldPath); QScopeGuard restore([oldPath]{qputenv("PATH",oldPath);});
+    QString status; FileTab tab(root); QObject::connect(&tab,&FileTab::statusMessage,&tab,[&](const QString&s){status=s;}); tab.show(); QVERIFY(QTest::qWaitForWindowExposed(&tab)); auto *view=tab.findChild<QTreeView *>(); QVERIFY(view); QTRY_VERIFY(findRowNamed(view,"alpha.txt").isValid()); triggerCompress(view,"alpha.txt","pacote.zip");
+    QProgressDialog *dlg=nullptr; QTRY_VERIFY_WITH_TIMEOUT((dlg=tab.findChild<QProgressDialog *>()),3000); QTest::mouseClick(dlg->findChild<QPushButton *>(),Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(status,QString("Compactação cancelada"),5000); QVERIFY(!QFileInfo::exists(QDir(root).filePath("pacote.zip"))); QVERIFY(tempArchives(root).isEmpty());
+}
+
+void FileTabTest::compressCollisionBeforeStartPreservesExistingFile()
+{
+    QTemporaryDir dir; QVERIFY(dir.isValid()); const QString root=QDir(dir.path()).filePath("root"); QDir().mkpath(root);
+    QFile src(QDir(root).filePath("alpha.txt")); QVERIFY(src.open(QIODevice::WriteOnly)); src.write("a"); src.close(); const QString final=QDir(root).filePath("pacote.zip"); QFile f(final); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("original\n"); f.close();
+    const QString bin=QDir(dir.path()).filePath("bin"); installFakeBsdtar(bin,"ok"); const QByteArray oldPath=qgetenv("PATH"); qputenv("PATH",bin.toUtf8()+":"+oldPath); QScopeGuard restore([oldPath]{qputenv("PATH",oldPath);}); const QString logPath=QDir(dir.path()).filePath("args.log"); const auto logEnv=setTestEnv("FM_FAKE_ARGS_LOG",logPath.toUtf8());
+    QString status; FileTab tab(root); QObject::connect(&tab,&FileTab::statusMessage,&tab,[&](const QString&s){status=s;}); tab.show(); QVERIFY(QTest::qWaitForWindowExposed(&tab)); auto *view=tab.findChild<QTreeView *>(); QVERIFY(view); QTRY_VERIFY(findRowNamed(view,"alpha.txt").isValid()); triggerCompress(view,"alpha.txt","pacote.zip");
+    QTRY_COMPARE_WITH_TIMEOUT(status,QString("Já existe um arquivo com esse nome. Escolha outro nome."),3000); QCOMPARE(fileContents(final),QByteArray("original\n")); QCOMPARE(fileContents(logPath),QByteArray()); QVERIFY(tempArchives(root).isEmpty());
+}
+
+void FileTabTest::compressCollisionDuringRunPreservesExistingFile()
+{
+    QTemporaryDir dir; QVERIFY(dir.isValid()); const QString root=QDir(dir.path()).filePath("root"); QDir().mkpath(root);
+    QFile src(QDir(root).filePath("alpha.txt")); QVERIFY(src.open(QIODevice::WriteOnly)); src.write("a"); src.close(); const QString final=QDir(root).filePath("pacote.zip");
+    const QString bin=QDir(dir.path()).filePath("bin"); installFakeBsdtar(bin,"race"); const QByteArray oldPath=qgetenv("PATH"); qputenv("PATH",bin.toUtf8()+":"+oldPath); QScopeGuard restore([oldPath]{qputenv("PATH",oldPath);}); const auto destEnv=setTestEnv("FM_FAKE_DEST",final.toUtf8());
+    QString status; FileTab tab(root); QObject::connect(&tab,&FileTab::statusMessage,&tab,[&](const QString&s){status=s;}); tab.show(); QVERIFY(QTest::qWaitForWindowExposed(&tab)); auto *view=tab.findChild<QTreeView *>(); QVERIFY(view); QTRY_VERIFY(findRowNamed(view,"alpha.txt").isValid()); triggerCompress(view,"alpha.txt","pacote.zip");
+    QTRY_COMPARE_WITH_TIMEOUT(status,QString("Já existe um arquivo com esse nome. Escolha outro nome."),5000); QCOMPARE(fileContents(final),QByteArray("concorrente\n")); QVERIFY(tempArchives(root).isEmpty());
 }
 
 void FileTabTest::extractionCancelRemovesTemporaryFolder()

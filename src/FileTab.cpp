@@ -40,11 +40,16 @@
 #include <QStandardPaths>
 #include <QStyle>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QTreeView>
 #include <QUrl>
 #include <QVBoxLayout>
 
 #include <memory>
+#include <cerrno>
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <stdio.h>
 
 QString FileTab::menuLabel(const QString &label, const QString &shortcut) const
 {
@@ -169,6 +174,18 @@ namespace {
 static QString suffixForFormat(const QString &fmt)
 {
     return QLatin1Char('.') + fmt;
+}
+
+static bool renameNoReplace(const QString &from, const QString &to, int *errorCode)
+{
+    const QByteArray source = QFile::encodeName(from);
+    const QByteArray destination = QFile::encodeName(to);
+    const int result = ::renameat2(AT_FDCWD, source.constData(), AT_FDCWD,
+                                   destination.constData(), RENAME_NOREPLACE);
+    const int savedError = result == 0 ? 0 : errno;
+    if (errorCode)
+        *errorCode = savedError;
+    return result == 0;
 }
 
 QString uniquePath(const QString &dir, const QString &name)
@@ -1541,14 +1558,20 @@ void FileTab::newFromTemplate(const QString &templatePath)
 
 QProcess *FileTab::runBsdtar(const QStringList &args, const QString &okMessage,
                              QProgressDialog *progress, const QString &scratch,
-                             std::function<bool()> publish, const std::shared_ptr<bool> &keepScratch)
+                             std::function<bool()> publish, const std::shared_ptr<bool> &keepScratch,
+                             BsdtarOperation operation, std::function<void()> removeScratch,
+                             const std::shared_ptr<bool> &canceledState)
 {
     auto *p = new QProcess(this);
     const QPointer<FileTab> self = this;
     const QPointer<QProgressDialog> dlg = progress;
-    const auto canceled = std::make_shared<bool>(false);
-    const auto cleanup = [scratch, keepScratch] {
-        if (!scratch.isEmpty() && !(keepScratch && *keepScratch))
+    const auto canceled = canceledState ? canceledState : std::make_shared<bool>(false);
+    const auto cleanup = [scratch, keepScratch, removeScratch] {
+        if (keepScratch && *keepScratch)
+            return;
+        if (removeScratch)
+            removeScratch();
+        else if (!scratch.isEmpty())
             QDir(scratch).removeRecursively();
     };
     const auto finishUi = [p, dlg] {
@@ -1560,7 +1583,8 @@ QProcess *FileTab::runBsdtar(const QStringList &args, const QString &okMessage,
     };
 
     if (self)
-        emit self->statusMessage(dlg ? tr("Extraindo…") : tr("Trabalhando…"));
+        emit self->statusMessage(operation == BsdtarOperation::Compress ? tr("Compactando…")
+                                 : dlg ? tr("Extraindo…") : tr("Trabalhando…"));
     connect(p, &QProcess::errorOccurred, this, [self, p, canceled, cleanup, finishUi](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart) {
             if (self)
@@ -1571,15 +1595,16 @@ QProcess *FileTab::runBsdtar(const QStringList &args, const QString &okMessage,
         }
     });
     connect(p, &QProcess::finished, this,
-            [self, p, canceled, okMessage, publish, cleanup, finishUi, keepScratch](int code, QProcess::ExitStatus st) {
+            [self, p, canceled, okMessage, publish, cleanup, finishUi, keepScratch, operation](int code, QProcess::ExitStatus st) {
                 if (*canceled) {
                     if (self)
-                        emit self->statusMessage(tr("Extração cancelada"));
+                        emit self->statusMessage(operation == BsdtarOperation::Compress ? tr("Compactação cancelada") : tr("Extração cancelada"));
                 } else if (st == QProcess::NormalExit && code == 0) {
                     if (!publish || publish()) {
                         if (self)
                             emit self->statusMessage(okMessage);
-                    } else if (self && !(keepScratch && *keepScratch)) {
+                    } else if (self && !(keepScratch && *keepScratch)
+                               && operation == BsdtarOperation::Extract) {
                         emit self->statusMessage(tr("Não foi possível publicar a extração"));
                     }
                 } else if (self) {
@@ -1626,11 +1651,68 @@ void FileTab::compress(const QStringList &paths)
         return;
     }
 
-    QStringList args{"-a", "-c", "-f", QDir(m_path).filePath(name), "-C", m_path};
+    const QString finalPath = QDir(m_path).filePath(name);
+    if (QFileInfo::exists(finalPath) || QFileInfo(finalPath).isSymLink()) {
+        emit statusMessage(tr("Já existe um arquivo com esse nome. Escolha outro nome."));
+        return;
+    }
+
+    QTemporaryFile tmp(QDir(m_path).filePath(QStringLiteral(".fm-compress-XXXXXX") + suffix));
+    if (!tmp.open() || tmp.fileName().isEmpty()) {
+        emit statusMessage(tr("Não foi possível criar o arquivo temporário"));
+        return;
+    }
+    const QString temp = tmp.fileName();
+    tmp.close();
+
+    auto keepScratch = std::make_shared<bool>(false);
+    const auto canceled = std::make_shared<bool>(false);
+    const auto removeScratch = [temp] { QFile::remove(temp); };
+    const QPointer<FileTab> self = this;
+    auto *progress = new QProgressDialog(this);
+    progress->setWindowTitle(tr("Compactar"));
+    progress->setLabelText(tr("Compactando…"));
+    progress->setCancelButtonText(tr("Cancelar"));
+    progress->setRange(0, 0);
+    progress->setMinimumDuration(0);
+    progress->setAutoClose(false);
+    progress->setWindowModality(Qt::NonModal);
+    progress->show();
+
+    std::function<bool()> publish = [temp, finalPath, self] {
+        int errorCode = 0;
+        const bool renamed = renameNoReplace(temp, finalPath, &errorCode);
+        if (!renamed && self) {
+            if (errorCode == EEXIST)
+                emit self->statusMessage(tr("Já existe um arquivo com esse nome. Escolha outro nome."));
+            else if (errorCode == EINVAL || errorCode == ENOSYS || errorCode == EOPNOTSUPP)
+                emit self->statusMessage(tr("O sistema não oferece suporte à publicação sem substituição."));
+            else
+                emit self->statusMessage(tr("Não foi possível publicar o arquivo compactado."));
+        }
+        return renamed;
+    };
+
+    QStringList args{"-a", "-c", "-f", temp, "-C", m_path};
     args << QStringLiteral("--");
     for (const QString &p : paths)
         args << QFileInfo(p).fileName();
-    runBsdtar(args, tr("Criado: %1").arg(name));
+    QProcess *proc = runBsdtar(args, tr("Criado: %1").arg(name), progress, {}, publish,
+                               keepScratch, BsdtarOperation::Compress, removeScratch, canceled);
+    const QPointer<QProcess> procGuard = proc;
+    auto *lifetimeGuard = new QObject(this);
+    connect(this, &QObject::destroyed, lifetimeGuard, [procGuard, removeScratch, keepScratch] {
+        bool stopped = !procGuard || procGuard->state() == QProcess::NotRunning;
+        if (!stopped) {
+            procGuard->kill();
+            stopped = waitForProcess(procGuard.data(), 2000);
+        }
+        if (!stopped)
+            *keepScratch = true;
+        else if (!(keepScratch && *keepScratch))
+            removeScratch();
+    });
+    tmp.setAutoRemove(false);
 }
 
 void FileTab::extract(const QString &archive, bool intoFolder)
