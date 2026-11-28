@@ -195,6 +195,11 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
         if (auto *panel = qobject_cast<QDockWidget *>(m_operations.panelWidget()))
             panel->setVisible(visible);
     });
+    if (auto *panel = qobject_cast<QDockWidget *>(m_operations.panelWidget())) {
+        // Fechar o dock pelo botão próprio também desmarca a ação; setChecked
+        // com o mesmo valor não reemite toggled, então não há loop.
+        connect(panel, &QDockWidget::visibilityChanged, m_operationsAct, &QAction::setChecked);
+    }
     m_newTabAct = tb->addAction(QIcon::fromTheme("tab-new"), tr("Nova aba (Ctrl+T)"));
     m_newTabAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
 
@@ -409,7 +414,13 @@ FileTab *MainWindow::addTab(const QString &path)
     auto *tab = new FileTab(path);
     tab->setOperationsEnabled(true);
     connect(tab, &FileTab::operationRequested, this,
-            [this](const FileOps::Request &request) { m_operations.start(request); });
+            [this](const FileOps::Request &request) {
+                const quint64 id = m_operations.start(request);
+                if (!id)
+                    return; // em shutdown o gerente recusa o lote: não confirmar início
+                statusBar()->showMessage(
+                    tr("Operação iniciada em segundo plano (%1 item(ns))").arg(request.sources.size()));
+            });
     tab->applyUiPreferences(m_ui);
     tab->setViewActions(m_listAct, m_iconsAct, m_previewAct, m_hiddenAct,
                         m_zoomInAct, m_zoomOutAct, m_zoomResetAct);

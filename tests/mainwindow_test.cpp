@@ -398,6 +398,8 @@ private slots:
     void closeOriginTabThenCancelPendingConflict();
     void closeWindowCancelsAndWaitsAsynchronously();
     void ownClipboardRewriteDoesNotConsumeNextBatch();
+    void operationsPanelActionTracksDockVisibility();
+    void pasteDuringShutdownDoesNotReportStartedBatch();
 };
 
 void MainWindowTest::shortcutActionsHaveReadableLabels()
@@ -2645,6 +2647,84 @@ void MainWindowTest::ownClipboardRewriteDoesNotConsumeNextBatch()
     QVERIFY(operationsPanelShowsDone(panel));
     QCOMPARE(readTestFile(dstRoot.filePath(QStringLiteral("b.txt"))), QByteArray("segundo"));
     QVERIFY(!QFileInfo::exists(second));
+}
+
+void MainWindowTest::operationsPanelActionTracksDockVisibility()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto *panel = w.findChild<QDockWidget *>(QStringLiteral("operationsPanel"));
+    QVERIFY(panel);
+    auto *action = w.findChild<QAction *>(QStringLiteral("operationsPanelAction"));
+    QVERIFY(action);
+    QVERIFY(action->isChecked());
+    QVERIFY(panel->isVisible());
+
+    panel->hide(); // equivalente ao botão X do dock
+    QApplication::processEvents();
+    QVERIFY(!panel->isVisible());
+    QVERIFY2(!action->isChecked(), "ação segue marcada depois de fechar o painel pelo dock");
+
+    action->trigger(); // primeiro clique após o hide deve mostrar o painel
+    QApplication::processEvents();
+    QVERIFY(action->isChecked());
+    QVERIFY(panel->isVisible());
+
+    panel->hide();
+    QApplication::processEvents();
+    QVERIFY(!action->isChecked());
+    action->trigger();
+    QApplication::processEvents();
+    QVERIFY(panel->isVisible());
+}
+
+void MainWindowTest::pasteDuringShutdownDoesNotReportStartedBatch()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+    const QString src = srcRoot.filePath(QStringLiteral("durante-shutdown.txt"));
+    QVERIFY(writeTestFile(src, QByteArray("conteudo")));
+
+    MainWindow w(dstRoot.path());
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto *manager = w.findChild<OperationsManager *>();
+    QVERIFY(manager);
+    manager->setShutdownGraceMsForTests(1000);
+    QSignalSpy finishedSpy(manager, &OperationsManager::batchFinished);
+    auto *status = w.findChild<QStatusBar *>();
+    QVERIFY(status);
+    auto *tabs = w.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    auto *tab = qobject_cast<FileTab *>(tabs->widget(0));
+    QVERIFY(tab);
+    QSignalSpy tabStatusSpy(tab, &FileTab::statusMessage);
+
+    manager->requestShutdown();
+    QVERIFY(!manager->hasActiveBatches());
+    status->clearMessage();
+    setCutClipboard(QStringList{src}, false); // cópia: o destino é outro diretório
+    pasteInto(tab);
+
+    auto noStartedMessage = [](const QSignalSpy &spy) {
+        for (int i = 0; i < spy.count(); ++i)
+            if (spy.at(i).at(0).toString().contains(QStringLiteral("Operação iniciada")))
+                return false;
+        return true;
+    };
+    QVERIFY2(noStartedMessage(tabStatusSpy), "FileTab confirmou lote iniciado durante shutdown");
+    QVERIFY2(!status->currentMessage().contains(QStringLiteral("Operação iniciada")),
+             "barra de status confirmou lote iniciado durante shutdown");
+    QCOMPARE(finishedSpy.count(), 0);
+    QVERIFY(!manager->hasActiveBatches());
+    QVERIFY(QFileInfo::exists(src));
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("durante-shutdown.txt"))));
 }
 
 QTEST_MAIN(MainWindowTest)

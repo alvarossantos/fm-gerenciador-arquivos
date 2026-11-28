@@ -1495,11 +1495,7 @@ void FileTab::paste()
         request.kind = cut ? FileOps::Kind::Move : FileOps::Kind::Copy;
         request.destinationDir = m_path;
         request.sources = sources;
-        emit operationRequested(request);
-        emit statusMessage(fail ? tr("Operação iniciada em segundo plano (%1 item(ns), %2 falha(s))")
-                                      .arg(sources.size()).arg(fail)
-                                : tr("Operação iniciada em segundo plano (%1 item(ns))")
-                                      .arg(sources.size()));
+        emit operationRequested(request); // o status de início é emitido por quem aceita o lote
         return;
     }
     if (m_operationsEnabled && fail && sources.isEmpty()) {
