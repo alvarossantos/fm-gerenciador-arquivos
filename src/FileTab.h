@@ -29,6 +29,8 @@ using RestoreBackupHook = std::function<bool(const QString &, const QString &)>;
 void setRestoreBackupHookForTests(RestoreBackupHook hook);
 using WaitForProcessHook = std::function<bool(QProcess *, int)>;
 void setWaitForProcessHookForTests(WaitForProcessHook hook);
+using ProcessStopHook = std::function<void(QProcess *)>;
+void setProcessStopHookForTests(ProcessStopHook hook);
 void setPlacesForTests(const QStringList &paths);
 void setTemplatesDirForTests(const QString &dir);
 using ContextMenuHook = std::function<void(QMenu *, const QStringList &)>;

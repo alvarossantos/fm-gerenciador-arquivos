@@ -300,6 +300,7 @@ QStringList gioRegisteredApps(const QByteArray &output)
 
 RestoreBackupHook restoreBackupHook;
 WaitForProcessHook waitForProcessHook;
+ProcessStopHook processStopHook;
 QStringList placesForTests;
 QString templatesDirForTests;
 ContextMenuHook contextMenuHook;
@@ -327,6 +328,14 @@ bool waitForProcess(QProcess *proc, int msecs)
     return waitForProcessHook ? waitForProcessHook(proc, msecs) : proc->waitForFinished(msecs);
 }
 
+void stopProcess(QProcess *proc)
+{
+    if (processStopHook)
+        processStopHook(proc);
+    else
+        proc->kill();
+}
+
 bool restoreBackup(const QString &backup, const QString &dst)
 {
     return restoreBackupHook ? restoreBackupHook(backup, dst) : QFile::rename(backup, dst);
@@ -342,6 +351,11 @@ void setRestoreBackupHookForTests(RestoreBackupHook hook)
 void setWaitForProcessHookForTests(WaitForProcessHook hook)
 {
     waitForProcessHook = std::move(hook);
+}
+
+void setProcessStopHookForTests(ProcessStopHook hook)
+{
+    processStopHook = std::move(hook);
 }
 
 void setPlacesForTests(const QStringList &paths)
@@ -1701,10 +1715,11 @@ void FileTab::compress(const QStringList &paths)
                                keepScratch, BsdtarOperation::Compress, removeScratch, canceled);
     const QPointer<QProcess> procGuard = proc;
     auto *lifetimeGuard = new QObject(this);
-    connect(this, &QObject::destroyed, lifetimeGuard, [procGuard, removeScratch, keepScratch] {
+    connect(this, &QObject::destroyed, lifetimeGuard, [procGuard, removeScratch, keepScratch, canceled] {
+        *canceled = true;
         bool stopped = !procGuard || procGuard->state() == QProcess::NotRunning;
         if (!stopped) {
-            procGuard->kill();
+            stopProcess(procGuard.data());
             stopped = waitForProcess(procGuard.data(), 2000);
         }
         if (!stopped)
@@ -1733,6 +1748,7 @@ void FileTab::extract(const QString &archive, bool intoFolder)
     tmp.setAutoRemove(false);
     const QString scratch = tmp.path();
     auto keepScratch = std::make_shared<bool>(false);
+    const auto canceled = std::make_shared<bool>(false);
     const QPointer<FileTab> self = this;
 
     auto *progress = new QProgressDialog(this);
@@ -1800,13 +1816,14 @@ void FileTab::extract(const QString &archive, bool intoFolder)
 
     // bsdtar, por padrão, recusa caminhos absolutos e “..” (proteção contra zip-slip).
     QProcess *proc = runBsdtar({"-x", "-f", archive, "-C", scratch}, tr("Extraído em %1").arg(dest),
-                               progress, scratch, publish, keepScratch);
+                               progress, scratch, publish, keepScratch, BsdtarOperation::Extract, {}, canceled);
     const QPointer<QProcess> procGuard = proc;
     auto *lifetimeGuard = new QObject(this);
-    connect(this, &QObject::destroyed, lifetimeGuard, [procGuard, scratch, keepScratch] {
+    connect(this, &QObject::destroyed, lifetimeGuard, [procGuard, scratch, keepScratch, canceled] {
+        *canceled = true;
         bool stopped = !procGuard || procGuard->state() == QProcess::NotRunning;
         if (!stopped) {
-            procGuard->kill();
+            stopProcess(procGuard.data());
             stopped = waitForProcess(procGuard.data(), 2000);
         }
         if (!stopped) {

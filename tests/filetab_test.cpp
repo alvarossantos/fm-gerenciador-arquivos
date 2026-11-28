@@ -4,6 +4,7 @@
 #include <memory>
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QClipboard>
 #include <QColor>
 #include <QComboBox>
@@ -243,6 +244,7 @@ void installFakeBsdtar(const QString &dir, const QString &mode)
         "  later) sleep 1; exit 0 ;;\n"
         "  race) printf 'concorrente\\n' > \"$FM_FAKE_DEST\"; sleep 1; exit 0 ;;\n"
         "  shortslow) sleep 3; exit 0 ;;\n"
+        "  cleanexit) while [ ! -f \"$FM_FAKE_GO\" ]; do sleep 0.05; done; exit 0 ;;\n"
         "  two) exit 0 ;;\n"
         "esac\n").arg(mode);
     f.write(script.toUtf8());
@@ -450,6 +452,9 @@ private slots:
     void extractHereKeepsBackupWhenRestoreFails();
     void closingTabStopsExtractionBeforeCleanup();
     void closingTabKeepsScratchWhenProcessDoesNotStop();
+    void closingTabDuringCompressionSuppressesPublish();
+    void closingTabStopsCompressionBeforeCleanup();
+    void closingTabKeepsTemporaryArchiveWhenProcessDoesNotStop();
     void zoomChangesIconAndGridSize();
     void zoomClampsAndSurvivesModeSwitch();
     void gridLegendsReserveCellHeightAtBothZooms();
@@ -2794,6 +2799,147 @@ void FileTabTest::closingTabKeepsScratchWhenProcessDoesNotStop()
     QVERIFY(hookCalled);
     QVERIFY(hookSawRunning);
     QVERIFY2(!scratchDirs(root).isEmpty(), "processo ativo: o temporário não pode ser removido");
+}
+
+void FileTabTest::closingTabDuringCompressionSuppressesPublish()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString root = QDir(dir.path()).filePath(QStringLiteral("root"));
+    QVERIFY(QDir().mkpath(root));
+    QFile src(QDir(root).filePath(QStringLiteral("alpha.txt")));
+    QVERIFY(src.open(QIODevice::WriteOnly));
+    src.write("alpha\n");
+    src.close();
+
+    const QString bin = QDir(dir.path()).filePath(QStringLiteral("bin"));
+    installFakeBsdtar(bin, QStringLiteral("cleanexit"));
+    const QByteArray oldPath = qgetenv("PATH");
+    qputenv("PATH", bin.toUtf8() + QByteArray(":") + oldPath);
+    QScopeGuard restorePath([oldPath] { qputenv("PATH", oldPath); });
+    const QString goPath = QDir(dir.path()).filePath(QStringLiteral("go"));
+    const auto restoreGo = setTestEnv("FM_FAKE_GO", goPath.toUtf8());
+
+    bool stopHookCalled = false;
+    bool goCreated = false;
+    setProcessStopHookForTests([&](QProcess *proc) {
+        stopHookCalled = true;
+        Q_UNUSED(proc)
+        QFile go(goPath);
+        goCreated = go.open(QIODevice::WriteOnly);
+        if (goCreated)
+            go.close();
+    });
+    QScopeGuard clearStopHook([] { setProcessStopHookForTests({}); });
+
+    bool waitHookCalled = false;
+    int waitHookMsecs = -1;
+    setWaitForProcessHookForTests([&](QProcess *proc, int msecs) -> bool {
+        waitHookCalled = true;
+        waitHookMsecs = msecs;
+        for (int i = 0; i < 5 && proc->state() != QProcess::NotRunning; ++i) {
+            proc->waitForFinished(1000);
+            QCoreApplication::processEvents();
+        }
+        return proc->state() == QProcess::NotRunning;
+    });
+    QScopeGuard clearWaitHook([] { setWaitForProcessHookForTests({}); });
+
+    auto *tab = new FileTab(root);
+    tab->show();
+    QVERIFY(QTest::qWaitForWindowExposed(tab));
+    auto *view = tab->findChild<QTreeView *>();
+    QVERIFY(view);
+    QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, QStringLiteral("alpha.txt")).isValid(), 3000);
+    triggerCompress(view, QStringLiteral("alpha.txt"), QStringLiteral("pacote.zip"));
+    QTRY_COMPARE_WITH_TIMEOUT(tempArchives(root).size(), 1, 3000);
+
+    delete tab;
+    QVERIFY(stopHookCalled);
+    QVERIFY(goCreated);
+    QVERIFY(waitHookCalled);
+    QCOMPARE(waitHookMsecs, 2000);
+    QVERIFY2(!QFileInfo::exists(QDir(root).filePath(QStringLiteral("pacote.zip"))),
+             "finished de sucesso no fechamento não deve publicar o arquivo");
+    QVERIFY2(QDir(root).entryList({QStringLiteral("*.zip")}, QDir::Files).isEmpty(),
+             "nenhum pacote com outro nome deve ser publicado");
+    QVERIFY2(tempArchives(root).isEmpty(), "temporário deve ser removido após finished cancelado");
+}
+
+void FileTabTest::closingTabStopsCompressionBeforeCleanup()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString root = QDir(dir.path()).filePath(QStringLiteral("root"));
+    QVERIFY(QDir().mkpath(root));
+    QFile src(QDir(root).filePath(QStringLiteral("alpha.txt")));
+    QVERIFY(src.open(QIODevice::WriteOnly));
+    src.write("alpha\n");
+    src.close();
+
+    const QString bin = QDir(dir.path()).filePath(QStringLiteral("bin"));
+    installFakeBsdtar(bin, QStringLiteral("shortslow"));
+    const QByteArray oldPath = qgetenv("PATH");
+    qputenv("PATH", bin.toUtf8() + QByteArray(":") + oldPath);
+    QScopeGuard restorePath([oldPath] { qputenv("PATH", oldPath); });
+
+    auto *tab = new FileTab(root);
+    tab->show();
+    QVERIFY(QTest::qWaitForWindowExposed(tab));
+    auto *view = tab->findChild<QTreeView *>();
+    QVERIFY(view);
+    QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, QStringLiteral("alpha.txt")).isValid(), 3000);
+    triggerCompress(view, QStringLiteral("alpha.txt"), QStringLiteral("pacote.zip"));
+    QTRY_COMPARE_WITH_TIMEOUT(tempArchives(root).size(), 1, 3000);
+
+    QElapsedTimer elapsed;
+    elapsed.start();
+    delete tab;
+    QVERIFY2(elapsed.elapsed() < 2500, "fechar a aba deve interromper a compactação, não esperar 3 s");
+    QTRY_VERIFY_WITH_TIMEOUT(tempArchives(root).isEmpty(), 3000);
+}
+
+void FileTabTest::closingTabKeepsTemporaryArchiveWhenProcessDoesNotStop()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString root = QDir(dir.path()).filePath(QStringLiteral("root"));
+    QVERIFY(QDir().mkpath(root));
+    QFile src(QDir(root).filePath(QStringLiteral("alpha.txt")));
+    QVERIFY(src.open(QIODevice::WriteOnly));
+    src.write("alpha\n");
+    src.close();
+
+    const QString bin = QDir(dir.path()).filePath(QStringLiteral("bin"));
+    installFakeBsdtar(bin, QStringLiteral("slow"));
+    const QByteArray oldPath = qgetenv("PATH");
+    qputenv("PATH", bin.toUtf8() + QByteArray(":") + oldPath);
+    QScopeGuard restorePath([oldPath] { qputenv("PATH", oldPath); });
+
+    bool hookCalled = false;
+    bool hookSawRunning = false;
+    setWaitForProcessHookForTests([&](QProcess *proc, int msecs) -> bool {
+        hookCalled = true;
+        hookSawRunning = msecs == 2000 && proc->state() != QProcess::NotRunning;
+        return false;
+    });
+    QScopeGuard clearHook([] { setWaitForProcessHookForTests({}); });
+
+    auto *tab = new FileTab(root);
+    tab->show();
+    QVERIFY(QTest::qWaitForWindowExposed(tab));
+    auto *view = tab->findChild<QTreeView *>();
+    QVERIFY(view);
+    QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, QStringLiteral("alpha.txt")).isValid(), 3000);
+    triggerCompress(view, QStringLiteral("alpha.txt"), QStringLiteral("pacote.zip"));
+    QTRY_COMPARE_WITH_TIMEOUT(tempArchives(root).size(), 1, 3000);
+
+    delete tab;
+    QVERIFY(hookCalled);
+    QVERIFY(hookSawRunning);
+    QVERIFY2(!tempArchives(root).isEmpty(), "processo ativo: o temporário não pode ser removido");
+    QVERIFY2(QDir(root).entryList({QStringLiteral("*.zip")}, QDir::Files).isEmpty(),
+             "nenhum pacote deve ser publicado quando o processo não parou");
 }
 
 void FileTabTest::zoomChangesIconAndGridSize()
