@@ -399,6 +399,7 @@ private slots:
     void closeWindowCancelsAndWaitsAsynchronously();
     void ownClipboardRewriteDoesNotConsumeNextBatch();
     void operationsPanelActionTracksDockVisibility();
+    void operationsPanelAppearsWithFirstBatch();
     void pasteDuringShutdownDoesNotReportStartedBatch();
 };
 
@@ -2623,7 +2624,8 @@ void MainWindowTest::ownClipboardRewriteDoesNotConsumeNextBatch()
     setCutClipboard(QStringList{first});
     const int initialGeneration = manager->clipboardGeneration();
     pasteInto(destination);
-    QVERIFY(finishedSpy.wait(10000));
+    // processEvents() dentro de pasteInto pode entregar batchFinished antes do wait().
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() >= 1, 10000);
     QVERIFY(QFileInfo::exists(dstRoot.filePath(QStringLiteral("a.txt"))));
     QVERIFY(QApplication::clipboard()->mimeData()->urls().isEmpty());
 
@@ -2638,8 +2640,7 @@ void MainWindowTest::ownClipboardRewriteDoesNotConsumeNextBatch()
     setCutClipboard(QStringList{second});
     QVERIFY(manager->clipboardGeneration() > afterRewrite);
     pasteInto(destination);
-    QVERIFY(finishedSpy.wait(10000));
-    QCOMPARE(finishedSpy.count(), 2);
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() >= 2, 10000);
     const auto last = finishedSpy.at(finishedSpy.count() - 1);
     const auto results = last.at(1).value<QVector<FileOps::Result>>();
     QCOMPARE(results.size(), 1);
@@ -2661,6 +2662,16 @@ void MainWindowTest::operationsPanelActionTracksDockVisibility()
     QVERIFY(panel);
     auto *action = w.findChild<QAction *>(QStringLiteral("operationsPanelAction"));
     QVERIFY(action);
+    QVERIFY(!action->isChecked());
+    QVERIFY(!panel->isVisible()); // o painel só aparece quando o primeiro lote é aceito
+
+    panel->hide(); // equivalente ao botão X do dock (já oculto, cobre a sincronização)
+    QApplication::processEvents();
+    QVERIFY(!panel->isVisible());
+    QVERIFY(!action->isChecked());
+
+    action->trigger(); // primeiro clique mostra o painel
+    QApplication::processEvents();
     QVERIFY(action->isChecked());
     QVERIFY(panel->isVisible());
 
@@ -2680,6 +2691,33 @@ void MainWindowTest::operationsPanelActionTracksDockVisibility()
     action->trigger();
     QApplication::processEvents();
     QVERIFY(panel->isVisible());
+}
+
+void MainWindowTest::operationsPanelAppearsWithFirstBatch()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+    const QString source = srcRoot.filePath(QStringLiteral("primeiro-lote.txt"));
+    QVERIFY(writeTestFile(source, QByteArray("conteudo")));
+
+    MainWindow w(dstRoot.path());
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto *panel = w.findChild<QDockWidget *>(QStringLiteral("operationsPanel"));
+    auto *action = w.findChild<QAction *>(QStringLiteral("operationsPanelAction"));
+    auto *tabs = w.findChild<QTabWidget *>();
+    QVERIFY(panel && action && tabs);
+    QVERIFY(!panel->isVisible());
+    QVERIFY(!action->isChecked());
+
+    setCutClipboard(QStringList{source});
+    pasteInto(qobject_cast<FileTab *>(tabs->widget(0)));
+    QTRY_VERIFY_WITH_TIMEOUT(panel->isVisible(), 3000);
+    QVERIFY(action->isChecked());
+    QTRY_VERIFY_WITH_TIMEOUT(operationsPanelShowsDone(panel), 10000);
+    QVERIFY(operationsPanelText(panel).contains(QStringLiteral("primeiro-lote.txt")));
 }
 
 void MainWindowTest::pasteDuringShutdownDoesNotReportStartedBatch()

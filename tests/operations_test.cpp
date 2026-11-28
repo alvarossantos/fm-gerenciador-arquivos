@@ -71,6 +71,13 @@ bool restoreTimes(const QString &path, const struct stat &reference)
     return ::utimensat(AT_FDCWD, QFile::encodeName(path).constData(), times, 0) == 0;
 }
 
+bool setOldTimes(const QString &path, bool noFollow)
+{
+    struct timespec times[2] = { { 978307200, 0 }, { 978307200, 0 } }; // 2001-01-01
+    const int flags = noFollow ? AT_SYMLINK_NOFOLLOW : 0;
+    return ::utimensat(AT_FDCWD, QFile::encodeName(path).constData(), times, flags) == 0;
+}
+
 bool createUnixSocket(const QString &path)
 {
     const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
@@ -202,6 +209,13 @@ private slots:
     void shutdownFinishedEmittedOnceWhenRequestedFromBatchFinished();
     void mixedBatchDoneSkippedCanceledWithPerItemSummary();
     void realCrossFilesystemRoundTripWhenOptedIn();
+    void copyFolderIntoItselfThroughSymlinkIsRejected();
+    void moveSamePathThroughSymlinkIsNoOp();
+    void partialSourceRemovalReportsExactPrefixAndPartialDetail();
+    void progressForFolderUsesCalculatedTotal();
+    void panelShowsCompletedItemsCounter();
+    void timestampsFollowDirectoryAndAtimeDecision();
+    void cancelBetweenEexistRetriesSkipsNextPublish();
 };
 
 void OperationsTest::copyPublishesOnlyAfterFullChunkedCopy()
@@ -2407,6 +2421,388 @@ void OperationsTest::realCrossFilesystemRoundTripWhenOptedIn()
     QVERIFY(!QFileInfo::exists(arrived));
     QVERIFY(!hasLeftoverTemp(srcDir.path()));
     QVERIFY(!hasLeftoverTemp(dstDir.path()));
+}
+
+void OperationsTest::copyFolderIntoItselfThroughSymlinkIsRejected()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString src = srcRoot.filePath(QStringLiteral("loop"));
+    QVERIFY(QDir().mkpath(src + QStringLiteral("/child")));
+    QVERIFY(writePayload(src + QStringLiteral("/child/a.txt"), QByteArray("filho")));
+    const QString alias = srcRoot.filePath(QStringLiteral("alias-para-loop"));
+    QVERIFY(QFile::link(src, alias));
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = alias;
+    req.sources = QStringList{src};
+
+    auto run = prepareWorker(50, req);
+    std::atomic<int> entries{0};
+    setEntryCopyHookForTests([&entries, state = run->state] {
+        if (entries.fetch_add(1) + 1 >= 6)
+            FileOps::requestCancel(state);
+    });
+    const auto resetEntries = qScopeGuard([] { setEntryCopyHookForTests({}); });
+
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QVERIFY(results.at(0).detail.contains(QStringLiteral("pasta para dentro de si"), Qt::CaseInsensitive));
+    QCOMPARE(entries.load(), 0);
+    QVERIFY(!QFileInfo::exists(alias + QStringLiteral("/loop")));
+    QVERIFY(!hasLeftoverTemp(srcRoot.path()));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::moveSamePathThroughSymlinkIsNoOp()
+{
+    QTemporaryDir srcRoot;
+    QVERIFY(srcRoot.isValid());
+
+    const QString dir = srcRoot.filePath(QStringLiteral("A"));
+    QVERIFY(QDir().mkpath(dir + QStringLiteral("/sub")));
+    const QByteArray payload("inalterado");
+    QVERIFY(writePayload(dir + QStringLiteral("/f.txt"), payload));
+    QVERIFY(writePayload(dir + QStringLiteral("/sub/g.txt"), payload));
+    const QString alias = srcRoot.filePath(QStringLiteral("alias-para-A"));
+    QVERIFY(QFile::link(dir, alias));
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = alias;
+    req.sources = QStringList{dir + QStringLiteral("/f.txt"), dir + QStringLiteral("/sub")};
+
+    auto run = prepareWorker(51, req);
+    std::atomic<int> publishes{0};
+    std::atomic<int> conflicts{0};
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *) {
+        ++publishes;
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+    setConflictPendingHookForTests([&conflicts, state = run->state] {
+        ++conflicts;
+        FileOps::answerConflict(state, ConflictChoice::Skip, false);
+    });
+    const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
+
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 2);
+    QCOMPARE(results.at(0).status, FileOps::Status::NoOp);
+    QCOMPARE(results.at(1).status, FileOps::Status::NoOp);
+    QCOMPARE(publishes.load(), 0);
+    QCOMPARE(conflicts.load(), 0);
+    QCOMPARE(fileContents(dir + QStringLiteral("/f.txt")), payload);
+    QCOMPARE(fileContents(dir + QStringLiteral("/sub/g.txt")), payload);
+    QVERIFY(!hasLeftoverTemp(srcRoot.path()));
+}
+
+void OperationsTest::partialSourceRemovalReportsExactPrefixAndPartialDetail()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("parcial"));
+    QVERIFY(QDir().mkpath(srcDir));
+    const QString gone = srcDir + QStringLiteral("/removido.txt");
+    const QString kept = srcDir + QStringLiteral("/mantido.txt");
+    QVERIFY(writePayload(gone, QByteArray("um")));
+    QVERIFY(writePayload(kept, QByteArray("dois")));
+
+    std::atomic<int> publishes{0};
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    setRemoveSourceHookForTests([gone](const QString &) {
+        QFile::remove(gone);
+        return false;
+    });
+    const auto resetRemove = qScopeGuard([] { setRemoveSourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(52, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+    const QString exact = QStringLiteral("Cópia concluída, mas a origem não pôde ser removida por completo");
+    QVERIFY(results.at(0).detail.startsWith(exact));
+    QVERIFY(results.at(0).detail.contains(QStringLiteral("remoção parcial"), Qt::CaseInsensitive));
+    QVERIFY(!QFileInfo::exists(gone));
+    QVERIFY(QFileInfo::exists(kept));
+    QCOMPARE(fileContents(dstRoot.filePath(QStringLiteral("parcial/removido.txt"))), QByteArray("um"));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::progressForFolderUsesCalculatedTotal()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("com-pasta"));
+    QVERIFY(QDir().mkpath(srcDir));
+    QByteArray payload(3 * 1024 * 1024, 'd');
+    for (int i = 0; i < payload.size(); ++i)
+        payload[i] = char((i * 7) % 251);
+    QVERIFY(writePayload(srcDir + QStringLiteral("/grande.bin"), payload));
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(53, req);
+    QSignalSpy progressSpy(run->worker, &BatchWorker::progress);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    int intermediate = 0;
+    for (int i = 0; i < progressSpy.count(); ++i) {
+        const QList<QVariant> args = progressSpy.at(i);
+        const int percent = args.at(1).toInt();
+        const qint64 total = args.at(3).toInt();
+        if (total > 0 && percent > 0 && percent < 100) {
+            ++intermediate;
+            QCOMPARE(total, qint64(payload.size()));
+        }
+    }
+    QVERIFY2(intermediate > 0, "progresso de pasta não reportou total calculado antes de 100%");
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+}
+
+void OperationsTest::panelShowsCompletedItemsCounter()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QStringList names{QStringLiteral("a.txt"), QStringLiteral("b.txt"), QStringLiteral("c.txt")};
+    for (const QString &name : names)
+        QVERIFY(writePayload(srcRoot.filePath(name), name.toUtf8()));
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = dstRoot.path();
+    for (const QString &name : names)
+        req.sources << srcRoot.filePath(name);
+
+    OperationsManager manager;
+    QSignalSpy finishedSpy(&manager, &OperationsManager::batchFinished);
+    QVERIFY(manager.start(req) > 0);
+    QVERIFY(finishedSpy.wait(10000));
+    QApplication::processEvents();
+
+    auto *panel = qobject_cast<OperationsPanel *>(manager.panelWidget());
+    QVERIFY(panel);
+    QStringList text;
+    for (QLabel *label : panel->findChildren<QLabel *>())
+        text << label->text();
+    const QString joined = text.join(QLatin1Char('\n'));
+    QVERIFY2(joined.contains(QStringLiteral("3/3")), "painel não mostra itens concluídos/total");
+    QVERIFY(joined.contains(QStringLiteral("concluído: a.txt")));
+    QVERIFY(joined.contains(QStringLiteral("concluído: b.txt")));
+    QVERIFY(joined.contains(QStringLiteral("concluído: c.txt")));
+}
+
+void OperationsTest::timestampsFollowDirectoryAndAtimeDecision()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("tempos"));
+    QVERIFY(QDir().mkpath(srcDir));
+    const QString file = srcDir + QStringLiteral("/arquivo.bin");
+    QVERIFY(writePayload(file, QByteArray("conteudo")));
+    const QString linkPath = srcDir + QStringLiteral("/link");
+    QVERIFY(QFile::link(QStringLiteral("alvo-inexistente"), linkPath));
+    QVERIFY(setOldTimes(file, false));
+    QVERIFY(setOldTimes(linkPath, true));
+    QVERIFY(setOldTimes(srcDir, false));
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Copy;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(54, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    const QString dstDir = dstRoot.filePath(QStringLiteral("tempos"));
+    struct stat srcFile{};
+    struct stat dstFile{};
+    struct stat srcLink{};
+    struct stat dstLink{};
+    struct stat srcFolder{};
+    struct stat dstFolder{};
+    QCOMPARE(::lstat(QFile::encodeName(file).constData(), &srcFile), 0);
+    QCOMPARE(::lstat(QFile::encodeName(dstDir + QStringLiteral("/arquivo.bin")).constData(), &dstFile), 0);
+    QCOMPARE(::lstat(QFile::encodeName(linkPath).constData(), &srcLink), 0);
+    QCOMPARE(::lstat(QFile::encodeName(dstDir + QStringLiteral("/link")).constData(), &dstLink), 0);
+    QCOMPARE(::lstat(QFile::encodeName(srcDir).constData(), &srcFolder), 0);
+    QCOMPARE(::lstat(QFile::encodeName(dstDir).constData(), &dstFolder), 0);
+
+    QCOMPARE(dstFile.st_mtim.tv_sec, srcFile.st_mtim.tv_sec);
+    QCOMPARE(dstFile.st_mtim.tv_nsec, srcFile.st_mtim.tv_nsec);
+    QVERIFY2(dstFile.st_atim.tv_sec > 1600000000, "atime de arquivo foi preservado");
+    QCOMPARE(dstLink.st_mtim.tv_sec, srcLink.st_mtim.tv_sec);
+    QVERIFY2(dstLink.st_atim.tv_sec > 1600000000, "atime de link foi preservado");
+    QVERIFY2(dstFolder.st_mtim.tv_sec > 1600000000, "mtime de diretório foi preservado");
+    QVERIFY2(dstFolder.st_atim.tv_sec > 1600000000, "atime de diretório foi preservado");
+
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Done);
+}
+
+void OperationsTest::cancelBetweenEexistRetriesSkipsNextPublish()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    {
+        const QString source = srcRoot.filePath(QStringLiteral("copia.txt"));
+        const QString occupied = dstRoot.filePath(QStringLiteral("copia.txt"));
+        QVERIFY(writePayload(source, QByteArray("origem-copia")));
+        QVERIFY(writePayload(occupied, QByteArray("destino-copia")));
+
+        FileOps::Request req;
+        req.kind = FileOps::Kind::Copy;
+        req.destinationDir = dstRoot.path();
+        req.sources = QStringList{source};
+
+        auto run = prepareWorker(55, req);
+        std::atomic<int> publishes{0};
+        std::atomic<int> conflicts{0};
+        setPublishHookForTests([&publishes, state = run->state](const QString &, const QString &,
+                                                                int *errorCode) {
+            if (++publishes == 1) {
+                if (errorCode)
+                    *errorCode = EEXIST;
+                FileOps::requestCancel(state);
+                return false;
+            }
+            return true;
+        });
+        const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+        setConflictPendingHookForTests([&conflicts, state = run->state] {
+            ++conflicts;
+            FileOps::answerConflict(state, ConflictChoice::KeepBoth, false);
+        });
+        const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
+
+        QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+        startWorker(*run);
+        QVERIFY(finishedSpy.wait(10000));
+        run->thread.quit();
+        run->thread.wait(5000);
+
+        const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+        QCOMPARE(results.size(), 1);
+        QCOMPARE(results.at(0).status, FileOps::Status::Canceled);
+        QCOMPARE(publishes.load(), 1);
+        QCOMPARE(conflicts.load(), 1);
+        QCOMPARE(fileContents(source), QByteArray("origem-copia"));
+        QCOMPARE(fileContents(occupied), QByteArray("destino-copia"));
+        QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+    }
+
+    {
+        const QString source = srcRoot.filePath(QStringLiteral("move.txt"));
+        const QString occupied = dstRoot.filePath(QStringLiteral("move.txt"));
+        QVERIFY(writePayload(source, QByteArray("origem-move")));
+        QVERIFY(writePayload(occupied, QByteArray("destino-move")));
+
+        FileOps::Request req;
+        req.kind = FileOps::Kind::Move;
+        req.destinationDir = dstRoot.path();
+        req.sources = QStringList{source};
+
+        auto run = prepareWorker(56, req);
+        std::atomic<int> publishes{0};
+        std::atomic<int> conflicts{0};
+        setPublishHookForTests([&publishes, state = run->state](const QString &, const QString &,
+                                                                int *errorCode) {
+            if (++publishes == 1) {
+                if (errorCode)
+                    *errorCode = EEXIST;
+                FileOps::requestCancel(state);
+                return false;
+            }
+            return true;
+        });
+        const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+        setConflictPendingHookForTests([&conflicts, state = run->state] {
+            ++conflicts;
+            FileOps::answerConflict(state, ConflictChoice::KeepBoth, false);
+        });
+        const auto resetConflict = qScopeGuard([] { setConflictPendingHookForTests({}); });
+
+        QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+        startWorker(*run);
+        QVERIFY(finishedSpy.wait(10000));
+        run->thread.quit();
+        run->thread.wait(5000);
+
+        const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+        QCOMPARE(results.size(), 1);
+        QCOMPARE(results.at(0).status, FileOps::Status::Canceled);
+        QCOMPARE(publishes.load(), 1);
+        QCOMPARE(conflicts.load(), 1);
+        QCOMPARE(fileContents(source), QByteArray("origem-move"));
+        QCOMPARE(fileContents(occupied), QByteArray("destino-move"));
+        QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+    }
 }
 
 QTEST_MAIN(OperationsTest)

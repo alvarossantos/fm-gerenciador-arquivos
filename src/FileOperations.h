@@ -93,7 +93,6 @@ signals:
     void finished(quint64 id, QVector<FileOps::Result> results);
 
 private:
-    FileOps::Result processItem(const QString &source, qint64 &doneBytes, qint64 totalBytes);
     FileOps::Result copyFileItem(const QString &source, const QString &destination,
                                  qint64 &doneBytes, qint64 totalBytes, bool keepBothChosen = false);
     FileOps::Result moveItem(const QString &source, const QString &destination,
@@ -124,3 +123,5 @@ void setPublishHookForTests(std::function<bool(const QString &, const QString &,
 void setVerifySourceHookForTests(std::function<bool(const QString &)> hook);
 void setRemoveSourceHookForTests(std::function<bool(const QString &)> hook);
 void setConflictPendingHookForTests(std::function<void()> hook);
+// Chamado no início de cada entrada copiada; usado pelos testes para limitar recursão acidental.
+void setEntryCopyHookForTests(std::function<void()> hook);

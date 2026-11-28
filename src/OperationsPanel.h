@@ -31,9 +31,6 @@ signals:
     void conflictAnswered(quint64 id, ConflictChoice choice, bool applyToRest);
 
 private:
-    void answerConflict(quint64 id, ConflictChoice choice, bool applyToRest);
-    void disableConflictButtons(quint64 id);
-
     struct Row {
         QWidget *widget = nullptr;
         QLabel *title = nullptr;
@@ -46,9 +43,19 @@ private:
         QAbstractButton *applyToRest = nullptr;
         QAbstractButton *cancel = nullptr;
         QStringList results;
+        QString caption;
+        int totalItems = 0;
+        int completed = 0;
+        qint64 doneBytes = 0;
+        qint64 totalBytes = -1;
+        int percent = 100;
         bool answered = false;
         bool canceled = false;
     };
+
+    void answerConflict(quint64 id, ConflictChoice choice, bool applyToRest);
+    void disableConflictButtons(quint64 id);
+    void updateRowText(Row &row);
 
     QWidget *m_contents = nullptr;
     QVBoxLayout *m_layout = nullptr;

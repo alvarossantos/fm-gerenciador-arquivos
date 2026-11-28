@@ -77,8 +77,10 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_tabs->setTabsClosable(true);
     m_tabs->setMovable(true);
     setCentralWidget(m_tabs);
-    addDockWidget(Qt::BottomDockWidgetArea,
-                  qobject_cast<QDockWidget *>(m_operations.panelWidget()));
+    auto *operationsDock = qobject_cast<QDockWidget *>(m_operations.panelWidget());
+    addDockWidget(Qt::BottomDockWidgetArea, operationsDock);
+    if (operationsDock)
+        operationsDock->hide(); // aparece somente quando o primeiro lote for aceito
 
     auto *tb = addToolBar(tr("Navegação"));
     m_toolbar = tb;
@@ -190,7 +192,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_operationsAct = new QAction(tr("Painel de operações"), this);
     m_operationsAct->setObjectName(QStringLiteral("operationsPanelAction"));
     m_operationsAct->setCheckable(true);
-    m_operationsAct->setChecked(true);
+    m_operationsAct->setChecked(false);
     connect(m_operationsAct, &QAction::toggled, this, [this](bool visible) {
         if (auto *panel = qobject_cast<QDockWidget *>(m_operations.panelWidget()))
             panel->setVisible(visible);
@@ -418,6 +420,7 @@ FileTab *MainWindow::addTab(const QString &path)
                 const quint64 id = m_operations.start(request);
                 if (!id)
                     return; // em shutdown o gerente recusa o lote: não confirmar início
+                m_operationsAct->setChecked(true); // setChecked dispara toggled e mostra o dock
                 statusBar()->showMessage(
                     tr("Operação iniciada em segundo plano (%1 item(ns))").arg(request.sources.size()));
             });

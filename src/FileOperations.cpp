@@ -13,6 +13,7 @@
 
 #include <cerrno>
 #include <cstdlib>
+#include <limits>
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/fs.h>
@@ -27,6 +28,7 @@ std::function<bool(const QString &, const QString &, int *)> g_publishHook;
 std::function<bool(const QString &)> g_verifySourceHook;
 std::function<bool(const QString &)> g_removeSourceHook;
 std::function<void()> g_conflictPendingHook;
+std::function<void()> g_entryCopyHook;
 
 template <typename T>
 T copyHook(T &hook)
@@ -38,6 +40,13 @@ T copyHook(T &hook)
 void callAfterChunkHook()
 {
     const auto hook = copyHook(g_afterChunkHook);
+    if (hook)
+        hook();
+}
+
+void callEntryCopyHook()
+{
+    const auto hook = copyHook(g_entryCopyHook);
     if (hook)
         hook();
 }
@@ -131,13 +140,11 @@ QString freeNameAfter(const QString &occupied)
     return {};
 }
 
-qint64 fileSizeForProgress(const QString &path)
-{
-    const QFileInfo fi(path);
-    if (fi.isFile() && !fi.isSymLink())
-        return fi.size();
-    return 0;
-}
+constexpr qint64 kUnknownTotal = -1;
+
+// Implementadas após directoryChildren(), para percorrer pastas sem seguir links.
+bool calculateTreeBytes(const QString &path, qint64 *bytes);
+bool totalBytesForSources(const QStringList &sources, qint64 *total);
 
 QByteArray sha256File(const QString &path, QString *error)
 {
@@ -201,6 +208,48 @@ QStringList directoryChildren(const QString &path, QString *error)
     return names;
 }
 
+bool calculateTreeBytes(const QString &path, qint64 *bytes)
+{
+    struct stat st{};
+    if (::lstat(QFile::encodeName(path).constData(), &st) != 0)
+        return false;
+
+    if (S_ISREG(st.st_mode)) {
+        if (st.st_size > std::numeric_limits<qint64>::max() - *bytes)
+            return false;
+        *bytes += st.st_size;
+        return true;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        QString error;
+        const QStringList children = directoryChildren(path, &error);
+        if (!error.isEmpty())
+            return false;
+        for (const QString &name : children) {
+            if (!calculateTreeBytes(QDir(path).filePath(name), bytes))
+                return false;
+        }
+        return true;
+    }
+    // Links e entradas especiais não são seguidos nem abertos: não somam bytes.
+    return true;
+}
+
+bool totalBytesForSources(const QStringList &sources, qint64 *total)
+{
+    qint64 sum = 0;
+    for (const QString &source : sources) {
+        qint64 bytes = 0;
+        if (!calculateTreeBytes(source, &bytes))
+            return false;
+        if (bytes > std::numeric_limits<qint64>::max() - sum)
+            return false;
+        sum += bytes;
+    }
+    *total = sum;
+    return true;
+}
+
 QString canonicalizeForContainment(const QString &path)
 {
     // realpath exige que o caminho exista; para destinos ainda não publicados, resolvemos o
@@ -220,6 +269,21 @@ QString canonicalizeForContainment(const QString &path)
     for (const QString &part : missing)
         result += QLatin1Char('/') + part;
     return QDir::cleanPath(result);
+}
+
+QString containmentError(const QString &source, const QString &destination, bool copying)
+{
+    struct stat st{};
+    if (::lstat(QFile::encodeName(source).constData(), &st) != 0 || !S_ISDIR(st.st_mode))
+        return {};
+    const QString sourceCanonical = canonicalizeForContainment(source);
+    const QString destinationCanonical = canonicalizeForContainment(destination);
+    if (destinationCanonical == sourceCanonical
+        || destinationCanonical.startsWith(sourceCanonical + QLatin1Char('/'))) {
+        return copying ? QStringLiteral("Não é possível copiar uma pasta para dentro de si")
+                       : QStringLiteral("Não é possível mover uma pasta para dentro de si");
+    }
+    return {};
 }
 
 QString unsupportedTypeDetail(mode_t type)
@@ -361,7 +425,7 @@ bool verifySourceUnchanged(const QString &source, const SourceSnapshot &expected
     return true;
 }
 
-bool removeTree(const QString &path)
+bool removeTree(const QString &path, bool *removedAny = nullptr)
 {
     const QFileInfo fi(path);
     if (fi.isDir() && !fi.isSymLink()) {
@@ -374,7 +438,7 @@ bool removeTree(const QString &path)
         bool ok = true;
         const QStringList children = directoryChildren(path, nullptr);
         for (const QString &name : children) {
-            if (!removeTree(QDir(path).filePath(name))) {
+            if (!removeTree(QDir(path).filePath(name), removedAny)) {
                 ok = false;
                 break;
             }
@@ -386,23 +450,26 @@ bool removeTree(const QString &path)
             ::chmod(encoded.constData(), originalMode);
         return ok;
     }
-    return QFile::remove(path);
+    if (QFile::remove(path)) {
+        if (removedAny)
+            *removedAny = true;
+        return true;
+    }
+    return false;
 }
 
-bool removeSourcePath(const QString &path)
+bool removeSourcePath(const QString &path, bool *removedAny = nullptr)
 {
     const auto hook = copyHook(g_removeSourceHook);
     if (hook)
         return hook(path);
-    return removeTree(path);
+    return removeTree(path, removedAny);
 }
 
 struct PendingDir {
     QString staging;
     QString destination;
     mode_t mode = 0;
-    struct timespec atime = {};
-    struct timespec mtime = {};
     bool root = false;
 };
 
@@ -431,6 +498,7 @@ void addMtimeWarning(CopyContext &ctx, const QString &path)
 
 FileOps::Result copyEntry(const QString &source, const QString &destination, CopyContext &ctx)
 {
+    callEntryCopyHook();
     FileOps::Result r;
     r.source = source;
     r.destination = destination;
@@ -477,7 +545,8 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
             r.detail = QString::fromLocal8Bit(strerror(errno));
             return r;
         }
-        struct timespec times[2] = { st.st_atim, st.st_mtim };
+        struct timespec times[2] = { {}, st.st_mtim };
+        times[0].tv_nsec = UTIME_OMIT; // decisão da spec: não preservar atime
         if (::utimensat(AT_FDCWD, tempEncoded.constData(), times, AT_SYMLINK_NOFOLLOW) != 0)
             addMtimeWarning(ctx, source);
     } else if (S_ISDIR(st.st_mode)) {
@@ -486,8 +555,7 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
             r.detail = QString::fromLocal8Bit(strerror(errno));
             return r;
         }
-        PendingDir pending{tempPath, destination, st.st_mode & 07777, st.st_atim, st.st_mtim,
-                           ctx.depth == 0};
+        PendingDir pending{tempPath, destination, st.st_mode & 07777, ctx.depth == 0};
         ctx.dirs.append(pending);
         ++ctx.depth;
         const auto leaveDir = qScopeGuard([&ctx] { --ctx.depth; });
@@ -523,9 +591,7 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
                     r.status = FileOps::Status::Failed;
                     return r;
                 }
-                struct timespec times[2] = { it->atime, it->mtime };
-                if (::utimensat(AT_FDCWD, encoded.constData(), times, 0) != 0)
-                    addMtimeWarning(ctx, target);
+                // Timestamps de diretório não são preservados (decisão explícita da spec).
             }
             ctx.dirs.clear();
         }
@@ -585,7 +651,8 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
             r.detail = QStringLiteral("Não foi possível preservar permissões do arquivo");
             return r;
         }
-        struct timespec times[2] = { st.st_atim, st.st_mtim };
+        struct timespec times[2] = { {}, st.st_mtim };
+        times[0].tv_nsec = UTIME_OMIT; // decisão da spec: não preservar atime
         if (::utimensat(AT_FDCWD, tempEncoded.constData(), times, 0) != 0)
             addMtimeWarning(ctx, source);
     }
@@ -598,6 +665,11 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
     int err = 0;
     QString publishTarget = destination;
     for (int attempt = 0; attempt < 100; ++attempt) {
+        // Cada retry é uma publicação: checar cancelamento imediatamente antes dela.
+        if (ctx.canceled && ctx.canceled()) {
+            r.status = FileOps::Status::Canceled;
+            return r;
+        }
         if (publishRename(tempPath, publishTarget, &err)) {
             published = true;
             r.destination = publishTarget;
@@ -733,7 +805,9 @@ ConflictResolution BatchWorker::resolveConflict(const QString &source, const QSt
 void BatchWorker::emitProgress(qint64 doneBytes, qint64 totalBytes)
 {
     int percent = 100;
-    if (totalBytes > 0) {
+    if (totalBytes < 0) {
+        percent = -1; // total desconhecido: o painel mostra só a contagem de itens
+    } else if (totalBytes > 0) {
         const qint64 clamped = qBound<qint64>(0, doneBytes, totalBytes);
         percent = int((clamped * 100) / totalBytes);
     }
@@ -746,9 +820,10 @@ void BatchWorker::run()
     emit started(m_id);
 
     QVector<FileOps::Result> results;
-    qint64 totalBytes = 0;
-    for (const QString &s : m_request.sources)
-        totalBytes += fileSizeForProgress(s);
+    qint64 totalBytes = kUnknownTotal;
+    qint64 calculatedTotal = 0;
+    if (totalBytesForSources(m_request.sources, &calculatedTotal))
+        totalBytes = calculatedTotal;
 
     qint64 doneBytes = 0;
     emitProgress(doneBytes, totalBytes);
@@ -786,6 +861,17 @@ void BatchWorker::run()
 FileOps::Result BatchWorker::copyFileItem(const QString &source, const QString &destination,
                                           qint64 &doneBytes, qint64 totalBytes, bool keepBothChosen)
 {
+    // Recusar antes de resolveConflict() e antes de qualquer temporário, inclusive com destino via link.
+    const QString containment = containmentError(source, destination, true);
+    if (!containment.isEmpty()) {
+        FileOps::Result rejected;
+        rejected.source = source;
+        rejected.destination = destination;
+        rejected.status = FileOps::Status::Failed;
+        rejected.detail = containment;
+        return rejected;
+    }
+
     const auto resolution = resolveConflict(source, destination, keepBothChosen);
     if (resolution.action == ConflictResolution::Action::Cancel) {
         FileOps::Result canceled;
@@ -874,21 +960,19 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
         return r;
     }
 
-    const QString sourcePath = QDir::cleanPath(QFileInfo(source).absoluteFilePath());
-    const QString destPath = QDir::cleanPath(QFileInfo(destination).absoluteFilePath());
-    if (sourcePath == destPath) {
+    // Comparar caminhos canônicos: destino via link para a origem também é sem efeito.
+    const QString sourceCanonical = canonicalizeForContainment(source);
+    const QString destCanonical = canonicalizeForContainment(destination);
+    if (sourceCanonical == destCanonical) {
         r.status = FileOps::Status::NoOp;
         r.detail = QStringLiteral("Origem e destino são o mesmo caminho");
         return r;
     }
-    if (S_ISDIR(st.st_mode)) {
-        const QString sourceCanonical = canonicalizeForContainment(sourcePath);
-        const QString destCanonical = canonicalizeForContainment(destPath);
-        if (destCanonical.startsWith(sourceCanonical + QLatin1Char('/'))) {
-            r.status = FileOps::Status::Failed;
-            r.detail = QStringLiteral("Não é possível mover uma pasta para dentro de si");
-            return r;
-        }
+    const QString containment = containmentError(source, destination, false);
+    if (!containment.isEmpty()) {
+        r.status = FileOps::Status::Failed;
+        r.detail = containment;
+        return r;
     }
 
     const auto resolution = resolveConflict(source, destination, false);
@@ -912,6 +996,11 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
     int err = 0;
     bool published = false;
     for (int attempt = 0; attempt < 100; ++attempt) {
+        // Cada retry é uma publicação: checar cancelamento imediatamente antes dela.
+        if (isCanceled()) {
+            r.status = FileOps::Status::Canceled;
+            return r;
+        }
         if (publishRename(source, target, &err)) {
             published = true;
             r.destination = target;
@@ -946,7 +1035,9 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
         return r;
     }
     if (published) {
-        const qint64 sz = fileSizeForProgress(target);
+        qint64 sz = 0;
+        if (!calculateTreeBytes(target, &sz))
+            sz = 0;
         doneBytes += sz;
         r.bytes = sz;
         emitProgress(doneBytes, totalBytes);
@@ -976,9 +1067,27 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
             copyRes.detail = verifyDetail.isEmpty() ? kChangedMessage : verifyDetail;
             return copyRes;
         }
-        if (!removeSourcePath(source)) {
+        bool removedAny = false;
+        if (!removeSourcePath(source, &removedAny)) {
+            // removeTree reporta os descendentes apagados; hooks de teste podem ter feito o mesmo.
+            if (!removedAny) {
+                for (const EntrySnapshot &entry : snapshot.entries) {
+                    if (entry.relative.isEmpty())
+                        continue;
+                    const QString child = QDir(source).filePath(entry.relative);
+                    struct stat childStat{};
+                    if (::lstat(QFile::encodeName(child).constData(), &childStat) != 0) {
+                        removedAny = true;
+                        break;
+                    }
+                }
+            }
             copyRes.status = FileOps::Status::Done;
-            copyRes.detail = kRemovalFailedMessage;
+            copyRes.detail = removedAny
+                                 ? QStringLiteral("%1; remoção parcial: pelo menos um descendente da origem "
+                                                  "foi removido")
+                                       .arg(kRemovalFailedMessage)
+                                 : kRemovalFailedMessage;
             return copyRes;
         }
         copyRes.status = FileOps::Status::Done;
@@ -988,14 +1097,6 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
     r.status = FileOps::Status::Failed;
     r.detail = err == EEXIST ? kCollisionMessage : QString::fromLocal8Bit(strerror(err));
     return r;
-}
-
-FileOps::Result BatchWorker::processItem(const QString &source, qint64 &doneBytes, qint64 totalBytes)
-{
-    const QString dest = QDir(m_request.destinationDir).filePath(QFileInfo(source).fileName());
-    if (m_request.kind == FileOps::Kind::Copy)
-        return copyFileItem(source, dest, doneBytes, totalBytes);
-    return moveItem(source, dest, doneBytes, totalBytes);
 }
 
 namespace FileOps {
@@ -1051,4 +1152,10 @@ void setConflictPendingHookForTests(std::function<void()> hook)
 {
     QMutexLocker locker(&g_hookMutex);
     g_conflictPendingHook = std::move(hook);
+}
+
+void setEntryCopyHookForTests(std::function<void()> hook)
+{
+    QMutexLocker locker(&g_hookMutex);
+    g_entryCopyHook = std::move(hook);
 }

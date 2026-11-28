@@ -64,17 +64,16 @@ void OperationsPanel::addBatch(quint64 id, const FileOps::Request &request)
         return;
 
     Row row;
+    row.totalItems = request.sources.size();
+    row.totalBytes = -1; // desconhecido até o worker informar o total
+    const QString operation = request.kind == FileOps::Kind::Move ? tr("Mover") : tr("Copiar");
+    row.caption = QStringLiteral("#%1 %2 → %3").arg(id).arg(operation, request.destinationDir);
     row.widget = new QWidget(m_contents);
     auto *rowLayout = new QVBoxLayout(row.widget);
     rowLayout->setContentsMargins(6, 6, 6, 6);
 
     row.title = new QLabel(row.widget);
     row.title->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    const QString operation = request.kind == FileOps::Kind::Move ? tr("Mover") : tr("Copiar");
-    row.title->setText(QStringLiteral("#%1 %2 → %3 (%4 item(ns))")
-                           .arg(id)
-                           .arg(operation, request.destinationDir)
-                           .arg(request.sources.size()));
     rowLayout->addWidget(row.title);
 
     row.progress = new QProgressBar(row.widget);
@@ -83,9 +82,9 @@ void OperationsPanel::addBatch(quint64 id, const FileOps::Request &request)
     rowLayout->addWidget(row.progress);
 
     row.status = new QLabel(row.widget);
-    row.status->setText(tr("Preparando…"));
     row.status->setWordWrap(true);
     rowLayout->addWidget(row.status);
+    updateRowText(row);
 
     row.conflictWidget = new QWidget(row.widget);
     auto *conflictLayout = new QHBoxLayout(row.conflictWidget);
@@ -132,16 +131,42 @@ void OperationsPanel::addBatch(quint64 id, const FileOps::Request &request)
     m_rows.insert(id, row);
 }
 
+void OperationsPanel::updateRowText(Row &row)
+{
+    row.title->setText(QStringLiteral("%1 (%2/%3 item(ns))")
+                           .arg(row.caption)
+                           .arg(row.completed)
+                           .arg(row.totalItems));
+
+    QStringList lines;
+    lines << tr("%1/%2 item(ns) concluído(s)").arg(row.completed).arg(row.totalItems);
+    if (row.totalBytes >= 0) {
+        if (row.totalBytes > 0)
+            lines << tr("%1% — %2 de %3 bytes").arg(row.percent).arg(row.doneBytes).arg(row.totalBytes);
+        else
+            lines << tr("%1% — %2 bytes").arg(row.percent).arg(row.doneBytes);
+    }
+    // Com total desconhecido não há percentual nem bytes: só a contagem de itens.
+    lines << row.results;
+    row.status->setText(lines.join(QLatin1Char('\n')));
+}
+
 void OperationsPanel::setProgress(quint64 id, int percent, qint64 done, qint64 total)
 {
     auto it = m_rows.find(id);
     if (it == m_rows.end())
         return;
-    it->progress->setValue(qBound(0, percent, 100));
-    if (total > 0)
-        it->status->setText(tr("%1% — %2 de %3 bytes").arg(percent).arg(done).arg(total));
-    else
-        it->status->setText(tr("%1% — %2 bytes").arg(percent).arg(done));
+    it->percent = percent;
+    it->doneBytes = done;
+    it->totalBytes = total;
+    if (total >= 0) {
+        it->progress->setRange(0, 100);
+        it->progress->setValue(qBound(0, percent, 100));
+    } else {
+        it->progress->setRange(0, 0);
+        it->progress->setValue(0);
+    }
+    updateRowText(*it);
 }
 
 void OperationsPanel::askConflict(quint64 id, const QString &source, const QString &destination)
@@ -164,8 +189,9 @@ void OperationsPanel::addResult(quint64 id, const FileOps::Result &result)
     auto it = m_rows.find(id);
     if (it == m_rows.end())
         return;
+    ++it->completed;
     it->results << resultLine(result);
-    it->status->setText(it->results.join(QLatin1Char('\n')));
+    updateRowText(*it);
 }
 
 void OperationsPanel::finishBatch(quint64 id)
@@ -176,10 +202,18 @@ void OperationsPanel::finishBatch(quint64 id)
     disableConflictButtons(id);
     it->conflictWidget->setVisible(false);
     it->cancel->setEnabled(false);
-    it->progress->setValue(100);
-    it->status->setText(it->results.isEmpty() ? tr("Concluído")
-                                              : it->results.join(QLatin1Char('\n')) + QStringLiteral("\n")
-                                                    + tr("Concluído"));
+    if (it->totalBytes >= 0) {
+        it->percent = 100;
+        it->progress->setRange(0, 100);
+        it->progress->setValue(100);
+    } else {
+        // Total desconhecido: não fingir 100% de bytes.
+        it->progress->setRange(0, 0);
+        it->progress->setValue(0);
+    }
+    if (it->results.isEmpty() || it->results.last() != tr("Concluído"))
+        it->results << tr("Concluído");
+    updateRowText(*it);
 }
 
 void OperationsPanel::answerConflict(quint64 id, ConflictChoice choice, bool applyToRest)
