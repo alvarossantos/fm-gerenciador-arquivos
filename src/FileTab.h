@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include "UiPreferences.h"
 
@@ -31,6 +32,8 @@ using WaitForProcessHook = std::function<bool(QProcess *, int)>;
 void setWaitForProcessHookForTests(WaitForProcessHook hook);
 using ProcessStopHook = std::function<void(QProcess *)>;
 void setProcessStopHookForTests(ProcessStopHook hook);
+using RenameNoReplaceHook = std::function<bool(const QString &, const QString &, int *)>;
+void setRenameNoReplaceHookForTests(RenameNoReplaceHook hook);
 void setPlacesForTests(const QStringList &paths);
 void setTemplatesDirForTests(const QString &dir);
 using ContextMenuHook = std::function<void(QMenu *, const QStringList &)>;
@@ -48,6 +51,7 @@ class FileTab : public QWidget {
     Q_OBJECT
 public:
     explicit FileTab(const QString &startPath, QWidget *parent = nullptr);
+    ~FileTab() override;
 
     static constexpr int PlaceSectionRole = Qt::UserRole + 1;
     static constexpr int PlaceGroupRole = Qt::UserRole + 2;
@@ -142,6 +146,8 @@ private:
 
     QString m_path;
     QStringList m_history;
+    QStringList m_shutdownStatuses;
+    std::vector<std::function<void()>> m_shutdownGuards;
     int m_histIdx = -1;
     bool m_iconMode = false;
     int m_zoom = 100;

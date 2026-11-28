@@ -1,7 +1,11 @@
 #include <QtTest>
 
+#include <cerrno>
+#include <cstring>
 #include <functional>
 #include <memory>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -442,6 +446,7 @@ private slots:
     void compressCancelRemovesTemporaryArchive();
     void compressCollisionBeforeStartPreservesExistingFile();
     void compressCollisionDuringRunPreservesExistingFile();
+    void compressPublishFailureReportsErrno();
     void compressRoundTripsZipAndTarZst_data();
     void compressRoundTripsZipAndTarZst();
     void extractionCancelRemovesTemporaryFolder();
@@ -2400,6 +2405,51 @@ void FileTabTest::compressCollisionBeforeStartPreservesExistingFile()
     const QString bin=QDir(dir.path()).filePath("bin"); installFakeBsdtar(bin,"ok"); const QByteArray oldPath=qgetenv("PATH"); qputenv("PATH",bin.toUtf8()+":"+oldPath); QScopeGuard restore([oldPath]{qputenv("PATH",oldPath);}); const QString logPath=QDir(dir.path()).filePath("args.log"); const auto logEnv=setTestEnv("FM_FAKE_ARGS_LOG",logPath.toUtf8());
     QString status; FileTab tab(root); QObject::connect(&tab,&FileTab::statusMessage,&tab,[&](const QString&s){status=s;}); tab.show(); QVERIFY(QTest::qWaitForWindowExposed(&tab)); auto *view=tab.findChild<QTreeView *>(); QVERIFY(view); QTRY_VERIFY(findRowNamed(view,"alpha.txt").isValid()); triggerCompress(view,"alpha.txt","pacote.zip");
     QTRY_COMPARE_WITH_TIMEOUT(status,QString("Já existe um arquivo com esse nome. Escolha outro nome."),3000); QCOMPARE(fileContents(final),QByteArray("original\n")); QCOMPARE(fileContents(logPath),QByteArray()); QVERIFY(tempArchives(root).isEmpty());
+    const QStringList packages = QDir(root).entryList({QStringLiteral("*.zip")}, QDir::Files);
+    QVERIFY2(packages == QStringList{QStringLiteral("pacote.zip")},
+             qPrintable(QStringLiteral("a colisão antes de iniciar não pode publicar outro pacote; encontrados: %1")
+                            .arg(packages.join(QLatin1String(", ")))));
+}
+
+void FileTabTest::compressPublishFailureReportsErrno()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString root = QDir(dir.path()).filePath(QStringLiteral("root"));
+    QVERIFY(QDir().mkpath(root));
+    QFile src(QDir(root).filePath(QStringLiteral("alpha.txt")));
+    QVERIFY(src.open(QIODevice::WriteOnly));
+    src.write("alpha\n");
+    src.close();
+
+    const QString bin = QDir(dir.path()).filePath(QStringLiteral("bin"));
+    installFakeBsdtar(bin, QStringLiteral("ok"));
+    const QByteArray oldPath = qgetenv("PATH");
+    qputenv("PATH", bin.toUtf8() + QByteArray(":") + oldPath);
+    QScopeGuard restorePath([oldPath] { qputenv("PATH", oldPath); });
+
+    setRenameNoReplaceHookForTests([](const QString &, const QString &, int *errorCode) {
+        *errorCode = EACCES;
+        return false;
+    });
+    QScopeGuard clearHook([] { setRenameNoReplaceHookForTests({}); });
+
+    QString status;
+    FileTab tab(root);
+    QObject::connect(&tab, &FileTab::statusMessage, &tab, [&status](const QString &s) { status = s; });
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    auto *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, QStringLiteral("alpha.txt")).isValid(), 3000);
+    triggerCompress(view, QStringLiteral("alpha.txt"), QStringLiteral("pacote.zip"));
+
+    const QString expected = QStringLiteral("Não foi possível publicar o pacote: ")
+                             + QString::fromLocal8Bit(std::strerror(EACCES));
+    QTRY_COMPARE_WITH_TIMEOUT(status, expected, 5000);
+    QVERIFY2(!QFileInfo::exists(QDir(root).filePath(QStringLiteral("pacote.zip"))),
+             "falha de publicação não pode criar o pacote final");
+    QVERIFY2(tempArchives(root).isEmpty(), "falha de publicação deve limpar o temporário");
 }
 
 void FileTabTest::compressCollisionDuringRunPreservesExistingFile()
@@ -2487,6 +2537,12 @@ void FileTabTest::compressRoundTripsZipAndTarZst()
     const QFileInfo package(QDir(root).filePath(name));
     QVERIFY2(package.isFile() && !package.isSymLink(),
              qPrintable(QStringLiteral("%1 precisa ser arquivo regular").arg(name)));
+    const mode_t oldMask = umask(0);
+    umask(oldMask);
+    const mode_t expectedMode = 0666 & ~oldMask;
+    struct stat publishedStat {};
+    QCOMPARE(::stat(QFile::encodeName(package.filePath()).constData(), &publishedStat), 0);
+    QCOMPARE(publishedStat.st_mode & 0777, expectedMode);
     QVERIFY2(tempArchives(root).isEmpty(), "a publicação não pode deixar temporário");
 
     QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, name).isValid(), 3000);
@@ -2884,6 +2940,9 @@ void FileTabTest::closingTabKeepsScratchWhenProcessDoesNotStop()
     QScopeGuard clearHook([] { setWaitForProcessHookForTests({}); });
 
     auto *tab = new FileTab(root);
+    QString status;
+    QObject sink;
+    QObject::connect(tab, &FileTab::statusMessage, &sink, [&status](const QString &s) { status = s; });
     tab->show();
     QVERIFY(QTest::qWaitForWindowExposed(tab));
     auto *view = tab->findChild<QTreeView *>();
@@ -2891,10 +2950,14 @@ void FileTabTest::closingTabKeepsScratchWhenProcessDoesNotStop()
     QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, QStringLiteral("arquivo.zip")).isValid(), 3000);
     triggerOnRow(view, findRowNamed(view, QStringLiteral("arquivo.zip")), QStringLiteral("Extrair aqui"));
     QTRY_VERIFY_WITH_TIMEOUT(!scratchDirs(root).isEmpty(), 3000);
+    const QString preserved = QDir(root).filePath(scratchDirs(root).constFirst());
     delete tab;
     QVERIFY(hookCalled);
     QVERIFY(hookSawRunning);
     QVERIFY2(!scratchDirs(root).isEmpty(), "processo ativo: o temporário não pode ser removido");
+    QVERIFY2(status.contains(QStringLiteral("temporário preservado em ") + preserved),
+             qPrintable(QStringLiteral("o status precisa informar a pasta preservada; recebido: %1; esperado conter: %2")
+                            .arg(status, preserved)));
 }
 
 void FileTabTest::closingTabDuringCompressionSuppressesPublish()
@@ -3022,6 +3085,9 @@ void FileTabTest::closingTabKeepsTemporaryArchiveWhenProcessDoesNotStop()
     QScopeGuard clearHook([] { setWaitForProcessHookForTests({}); });
 
     auto *tab = new FileTab(root);
+    QString status;
+    QObject sink;
+    QObject::connect(tab, &FileTab::statusMessage, &sink, [&status](const QString &s) { status = s; });
     tab->show();
     QVERIFY(QTest::qWaitForWindowExposed(tab));
     auto *view = tab->findChild<QTreeView *>();
@@ -3029,11 +3095,15 @@ void FileTabTest::closingTabKeepsTemporaryArchiveWhenProcessDoesNotStop()
     QTRY_VERIFY_WITH_TIMEOUT(findRowNamed(view, QStringLiteral("alpha.txt")).isValid(), 3000);
     triggerCompress(view, QStringLiteral("alpha.txt"), QStringLiteral("pacote.zip"));
     QTRY_COMPARE_WITH_TIMEOUT(tempArchives(root).size(), 1, 3000);
+    const QString preserved = QDir(root).filePath(tempArchives(root).constFirst());
 
     delete tab;
     QVERIFY(hookCalled);
     QVERIFY(hookSawRunning);
     QVERIFY2(!tempArchives(root).isEmpty(), "processo ativo: o temporário não pode ser removido");
+    QVERIFY2(status.contains(QStringLiteral("temporário preservado em ") + preserved),
+             qPrintable(QStringLiteral("o status precisa informar o caminho preservado; recebido: %1; esperado conter: %2")
+                            .arg(status, preserved)));
     QVERIFY2(QDir(root).entryList({QStringLiteral("*.zip")}, QDir::Files).isEmpty(),
              "nenhum pacote deve ser publicado quando o processo não parou");
 }
