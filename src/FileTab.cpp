@@ -516,15 +516,9 @@ public:
         const bool broken = !(opt.state & QStyle::State_Enabled);
         const QFontMetrics fm(opt.font);
         const auto *view = qobject_cast<const QListView *>(option.widget);
-        const QRect itemRect = view ? view->visualRect(index) : opt.rect;
-        const QSize grid = view ? view->gridSize() : QSize();
-        const QRect cell = grid.isValid()
-            ? QRect(itemRect.center().x() - grid.width() / 2, itemRect.top(),
-                    grid.width(), grid.height())
-            : itemRect;
         const QRect deco = view ? view->style()->subElementRect(
             QStyle::SE_ItemViewItemDecoration, &opt, view) : QRect();
-        QRect text = cell.adjusted(6, deco.bottom() - cell.top() + 2, -6, -2);
+        QRect text = opt.rect.adjusted(6, deco.bottom() - opt.rect.top() + 2, -6, -2);
         painter->save();
         painter->setClipRect(text);
         painter->setPen(opt.palette.color(broken ? QPalette::LinkVisited : QPalette::Text));
@@ -554,7 +548,9 @@ public:
         const QSize base = QStyledItemDelegate::sizeHint(option, index);
         if (!index.data(FileTab::FavoriteIndexRole).isValid())
             return base;
-        return QSize(base.width(), QFontMetrics(option.font).height() * 2 + 8);
+        const auto *view = qobject_cast<const QListView *>(option.widget);
+        const QSize grid = view ? view->gridSize() : QSize();
+        return grid.isValid() ? grid : base;
     }
 };
 
@@ -709,7 +705,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     auto *favoritesLabel = new QLabel(tr("Favoritos"), m_homePage);
     favoritesLabel->setObjectName(QStringLiteral("homeFavoritesLabel"));
 
-    m_homeFavorites = new QListWidget(m_homePage);
+    m_homeFavorites = new FavoritesListWidget(m_homePage);
     m_homeFavorites->setObjectName(QStringLiteral("homeFavorites"));
     m_homeFavorites->setViewMode(QListWidget::IconMode);
     m_homeFavorites->setResizeMode(QListWidget::Adjust);

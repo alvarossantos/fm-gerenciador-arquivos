@@ -411,6 +411,8 @@ private slots:
     void homeRouteIsNavigableAndRecordedInHistory();
     void homeRouteDoesNotDuplicateHistory();
     void homeFavoritesFollowModelAndCardOpens();
+    void homeFavoriteLabelClickOpensPath();
+    void homeFavoriteReorderStartsOnlyFromHandle();
     void homeTabFocusOrderReachesAddButtonAndLocations();
     void homeKeyboardEditsFavorites();
     void homeFavoriteContextMenuHasFavoriteActions();
@@ -3737,6 +3739,86 @@ void FileTabTest::homeFavoritesFollowModelAndCardOpens()
     const QString before = tab.currentPath();
     emit grid->itemClicked(grid->item(1));
     QCOMPARE(tab.currentPath(), before);
+}
+
+void FileTabTest::homeFavoriteLabelClickOpensPath()
+{
+    QTemporaryDir dir;
+    QTemporaryDir configDir;
+    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
+                     QSettings::IniFormat);
+    FavoritesModel model(&config);
+    const QString target = QDir(dir.path()).filePath(QStringLiteral("bom"));
+    QVERIFY(QDir().mkpath(target));
+    QVERIFY(model.add(target, QStringLiteral("Rotulo longo para clique")));
+
+    FileTab tab(dir.path());
+    tab.setFavorites(&model);
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    tab.activateWindow();
+    QVERIFY(tab.goTo(FileTab::HomeRoute));
+    tab.applyUiPreferences(defaultUiPreferences(UiPreset::Balanced));
+    tab.resize(500, 800);
+    QApplication::processEvents();
+
+    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
+    QVERIFY(grid);
+    const QRect item = grid->visualRect(grid->indexFromItem(grid->item(0)));
+    const QSize cellSize = grid->gridSize();
+    const QRect cell(item.center().x() - cellSize.width() / 2, item.top(),
+                     cellSize.width(), cellSize.height());
+    const QPoint label(cell.center().x(), cell.top() + 62);
+    QVERIFY2(grid->indexAt(label).isValid(), "rotulo do cartao sem alvo de clique");
+
+    QTest::mouseClick(grid->viewport(), Qt::LeftButton, Qt::NoModifier, label);
+    QApplication::processEvents();
+    QCOMPARE(tab.currentPath(), QDir::cleanPath(target));
+}
+
+void FileTabTest::homeFavoriteReorderStartsOnlyFromHandle()
+{
+    QTemporaryDir dir;
+    QTemporaryDir configDir;
+    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
+                     QSettings::IniFormat);
+    FavoritesModel model(&config);
+    const QString a = QDir(dir.path()).filePath(QStringLiteral("a"));
+    const QString b = QDir(dir.path()).filePath(QStringLiteral("b"));
+    QVERIFY(QDir().mkpath(a));
+    QVERIFY(QDir().mkpath(b));
+    QVERIFY(model.add(a, QStringLiteral("A")));
+    QVERIFY(model.add(b, QStringLiteral("B")));
+
+    FileTab tab(dir.path());
+    tab.setFavorites(&model);
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    tab.activateWindow();
+    QVERIFY(tab.goTo(FileTab::HomeRoute));
+    tab.applyUiPreferences(defaultUiPreferences(UiPreset::Balanced));
+    tab.resize(500, 800);
+    QApplication::processEvents();
+
+    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
+    QVERIFY(grid);
+    const QRect rectA = grid->visualRect(grid->indexFromItem(grid->item(0)));
+    const QSize cellSize = grid->gridSize();
+    const QRect cellA(rectA.center().x() - cellSize.width() / 2, rectA.top(),
+                      cellSize.width(), cellSize.height());
+    const QPoint handle(cellA.right() - 7, cellA.center().y());
+    const QPoint label(cellA.center().x(), cellA.top() + 62);
+    QVERIFY2(favoriteDragHandleAt(grid, handle), "alca da grade nao inicia arraste");
+    QVERIFY2(!favoriteDragHandleAt(grid, label), "arraste comeca pelo rotulo do cartao");
+
+    QListWidgetItem *moved = grid->takeItem(0);
+    grid->insertItem(1, moved);
+    QMetaObject::invokeMethod(grid->model(), "rowsMoved",
+                              Q_ARG(QModelIndex, QModelIndex()), Q_ARG(int, 0),
+                              Q_ARG(int, 0), Q_ARG(QModelIndex, QModelIndex()),
+                              Q_ARG(int, 1));
+    QApplication::processEvents();
+    QCOMPARE(model.items().first().label, QStringLiteral("B"));
 }
 
 void FileTabTest::homeTabFocusOrderReachesAddButtonAndLocations()
