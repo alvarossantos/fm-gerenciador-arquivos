@@ -185,7 +185,11 @@ void ThemeManager::applyShellColors(const QHash<QString, QColor> &c)
         "QTreeView::item:selected:focus, QListView::item:selected:focus, QListWidget::item:selected:focus"
         "  { background: %9; color: %10; }"
         "QMenu::item:disabled { color: %11; background: transparent; }"
-        "QPushButton:disabled { color: %11; border: 1px solid %6; background: %4; }")
+        "QPushButton:disabled { color: %11; border: 1px solid %6; background: %4; }"
+        "QPushButton#homeAddFavorite { border: 1px dashed %6; border-radius: 8px; padding: 12px;"
+        "  background: %4; color: %5; }"
+        "QPushButton#homeAddFavorite:hover { background: %3; }"
+        "QPushButton#homeAddFavorite:focus { border: 2px solid %9; }")
         .arg(priCont.name(), onPriCont.name(), cHigh.name(), cMid.name(), onSurface.name(),
              outline.name(), cLow.name(), primary.name())
         .arg(p.color(QPalette::Highlight).name())
