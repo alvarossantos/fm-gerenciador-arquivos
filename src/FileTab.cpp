@@ -688,6 +688,11 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     auto *root = new QListWidgetItem(QIcon::fromTheme("drive-harddisk"), tr("Raiz (/)"), m_places);
     root->setData(Qt::UserRole, QStringLiteral("/"));
     connect(m_places, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
+        if (it->data(PlaceSectionRole).toString() == QStringLiteral("section")
+            && it->data(PlaceGroupRole).toString() == QStringLiteral("favorites")) {
+            toggleFavoritesSection();
+            return;
+        }
         if (it->data(PlaceSectionRole).toString() == QStringLiteral("control")) {
             if (it->data(PlaceGroupRole).toString() == QStringLiteral("control-customize"))
                 emit customizeRequested();
@@ -958,6 +963,10 @@ void FileTab::openPath(const QString &path)
 
 void FileTab::setFavorites(FavoritesModel *model)
 {
+    if (m_favorites == model)
+        return;
+    if (m_favorites)
+        disconnect(m_favorites, &FavoritesModel::changed, this, &FileTab::rebuildPlaces);
     m_favorites = model;
     if (m_favorites)
         connect(m_favorites, &FavoritesModel::changed, this, &FileTab::rebuildPlaces);
@@ -1065,6 +1074,7 @@ void FileTab::rebuildPlaces()
         m_places->item(i)->setHidden(hidden);
     }
     m_rebuilding = false;
+    updatePlacesSelection();
 }
 
 void FileTab::applyFavoriteOrder()
@@ -1389,8 +1399,18 @@ void FileTab::showPlacesContextMenu(const QPoint &pos)
             : QFileDialog::getExistingDirectory(this, tr("Corrigir caminho"), path);
         if (chosen.isEmpty())
             return;
-        if (!m_favorites->setPath(index, chosen))
-            emit statusMessage(tr("Caminho já está nos favoritos"));
+        if (!m_favorites->setPath(index, chosen)) {
+            const QString clean = QDir::cleanPath(chosen);
+            bool duplicate = false;
+            for (const FavoritesModel::Favorite &favorite : m_favorites->items()) {
+                if (favorite.path == clean) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            emit statusMessage(duplicate ? tr("Caminho já está nos favoritos")
+                                         : tr("Não foi possível corrigir o favorito"));
+        }
     });
     add(tr("Remover favorito"), QStringLiteral("favoriteRemoveAction"), true, [this, index] {
         if (m_favorites->remove(index))

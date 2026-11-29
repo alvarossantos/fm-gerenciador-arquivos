@@ -2994,10 +2994,13 @@ void MainWindowTest::compactShowsFavoritesSectionHideTab()
     QListWidgetItem *item = favoriteItem(places, dirA);
     QVERIFY(item);
     QVERIFY(!item->isHidden());
-    QVERIFY(QMetaObject::invokeMethod(tab, "toggleFavoritesSection"));
-    QVERIFY(item->isHidden());
-    QVERIFY(QMetaObject::invokeMethod(tab, "toggleFavoritesSection"));
-    QVERIFY(!item->isHidden());
+    const QRect sectionRect = places->visualItemRect(section);
+    QTest::mouseClick(places->viewport(), Qt::LeftButton, Qt::KeyboardModifiers(),
+                      sectionRect.center());
+    QVERIFY2(item->isHidden(), "clique no cabeçalho não recolheu os favoritos");
+    QTest::mouseClick(places->viewport(), Qt::LeftButton, Qt::KeyboardModifiers(),
+                      sectionRect.center());
+    QVERIFY2(!item->isHidden(), "clique no cabeçalho não expandiu os favoritos");
 }
 
 void MainWindowTest::brokenFavoriteAfterExternalRemoval()
@@ -3070,6 +3073,9 @@ void MainWindowTest::fixFromContextMenuUpdatesBothTabs()
         QVERIFY(places);
         QVERIFY2(favoriteItem(places, dir), "favorito ausente em uma das abas");
     }
+    auto *places = tabs.first()->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places->currentItem());
+    QCOMPARE(places->currentItem()->data(Qt::UserRole).toString(), QDir::cleanPath(dir));
 }
 
 void MainWindowTest::fixActionDisabledWhenAlreadyFavorite()
@@ -3195,6 +3201,18 @@ void MainWindowTest::fixDuplicateShowsStatusAndKeepsItem()
     bool warned = false;
     for (const QList<QVariant> &args : statusSpy)
         if (args.value(0).toString().contains(QStringLiteral("Caminho já está nos favoritos")))
+            warned = true;
+    QVERIFY(warned);
+
+    statusSpy.clear();
+    setFixPathDialogHookForTests([&root](const QString &) {
+        return root.filePath(QStringLiteral("inexistente"));
+    });
+    QVERIFY(triggerPlacesFavoriteAction(tab, a, QStringLiteral("favoriteFixAction")));
+    QCOMPARE(w.favorites()->count(), 2);
+    warned = false;
+    for (const QList<QVariant> &args : statusSpy)
+        if (args.value(0).toString().contains(QStringLiteral("Não foi possível corrigir")))
             warned = true;
     QVERIFY(warned);
 }

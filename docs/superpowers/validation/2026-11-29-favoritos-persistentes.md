@@ -10,7 +10,7 @@ Branch: `feat/favoritos-persistentes` — base `main@9ef8a3d`.
 | Build Release (`cmake --build build-release -j4`) | ok, **0 warnings** |
 | CTest Release | **8/8** (100%) |
 | CTest Debug | **8/8** (100%) |
-| Bench (7 rodadas, 1ª descartada) | **mediana 94,5 ms** das 6 restantes — abaixo do limite de 180 ms |
+| Bench (7 rodadas, 1ª descartada) | **mediana 92,0 ms** das 6 restantes — abaixo do limite de 180 ms |
 | Validação visual no iNiR | aprovada pelo usuário nos três presets com `app-palette.json` |
 
 ## Bench
@@ -21,8 +21,9 @@ Comando (por rodada):
 XDG_CONFIG_HOME=<temp> QT_QPA_PLATFORM=offscreen ./build-release/fm --bench <temp>
 ```
 
-Rodadas: 97, 100, 98, 93, 93, 95, 94 ms. Descartada a 1ª (97).
-Das seis restantes: 93, 93, 94, 95, 98, 100 → mediana **94,5 ms**.
+Rodadas: 159, 157, 121, 95, 87, 89, 86 ms. Descartada a 1ª (159).
+Das seis restantes: 157, 121, 95, 89, 87, 86 → mediana **92,0 ms**.
+Medida refeita após os ajustes do revisor (build/CTest/bench repetidos).
 
 ## Validação visual
 
@@ -44,3 +45,7 @@ Confirmação do usuário: **Validado**.
   os testes de favoritos chamam `clearFavorites()` após `TempConfig` para isolamento.
 - A reordenação por arraste usa `rowsMoved` do modelo da lateral e reaplica a ordem via
   `FavoritesModel::reorder()`; itens que não são favoritos têm drag/drop desabilitados.
+- Revisão fresca do branch apontou quatro pontos, todos corrigidos com teste: clique real
+  no cabeçalho `★ Favoritos (N)` alterna o colapso; `setFavorites()` não duplica conexão;
+  falha de `Corrigir caminho…` distingue duplicata de caminho inválido; `rebuildPlaces()`
+  atualiza a seleção da lateral.
