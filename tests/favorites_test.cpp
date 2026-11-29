@@ -40,6 +40,7 @@ private slots:
     void twoLiveModelsPreserveEachOthersAdditions();
     void concurrentProcessesKeepBothAdditions();
     void saveFailureIsReportedAndNotApplied();
+    void saveRetriesInSameWindowAfterWriteIsReleased();
 
 private:
     static QSettings settings()
@@ -286,6 +287,42 @@ void FavoritesModelTest::saveFailureIsReportedAndNotApplied()
 
     FavoritesModel check(&s);
     QCOMPARE(check.count(), 0);
+}
+
+void FavoritesModelTest::saveRetriesInSameWindowAfterWriteIsReleased()
+{
+    const QString blocked = m_config->filePath(QStringLiteral("recuperacao"));
+    QVERIFY(QDir().mkpath(blocked + QStringLiteral("/fm/fm.conf")));
+    const QString previousPath = QFileInfo(settings().fileName()).absolutePath();
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, blocked);
+    const auto restore = qScopeGuard(
+        [previousPath] { QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, previousPath); });
+
+    const QString path = QStringLiteral("/tmp/fm-recuperacao");
+    const QString label = QStringLiteral("R");
+    {
+        QSettings s = settings();
+        FavoritesModel model(&s);
+        QSignalSpy spy(&model, &FavoritesModel::changed);
+
+        QVERIFY2(!model.add(path, label), "add retornou sucesso com escrita bloqueada");
+        QCOMPARE(model.count(), 0);
+        QCOMPARE(spy.count(), 0);
+
+        QVERIFY(QDir(blocked + QStringLiteral("/fm")).rmdir(QStringLiteral("fm.conf")));
+        QVERIFY2(model.add(path, label),
+                 "a mesma janela nao conseguiu salvar apos liberar a escrita");
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(model.items().first().path, path);
+        QCOMPARE(model.items().first().label, label);
+    }
+
+    QSettings reopenedSettings = settings();
+    FavoritesModel reopened(&reopenedSettings);
+    QCOMPARE(reopened.count(), 1);
+    QCOMPARE(reopened.items().first().path, path);
+    QCOMPARE(reopened.items().first().label, label);
 }
 
 int main(int argc, char *argv[])

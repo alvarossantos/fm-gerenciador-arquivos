@@ -250,12 +250,18 @@ bool FavoritesModel::save(const Items &items)
         array.append(object);
     }
 
+    const QString payload =
+        QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact));
     const QVariant previous = m_settings->value(QLatin1String(kItemsKey));
-    m_settings->setValue(QLatin1String(kItemsKey),
-                         QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact)));
-    m_settings->sync();
-    if (m_settings->status() == QSettings::NoError)
+
+    // QSettings mantém AccessError após a primeira falha; instância nova mede cada tentativa.
+    QSettings writer(m_settings->fileName(), m_settings->format());
+    writer.setValue(QLatin1String(kItemsKey), payload);
+    writer.sync();
+    if (writer.status() == QSettings::NoError) {
+        m_settings->sync();
         return true;
+    }
 
     if (previous.isValid())
         m_settings->setValue(QLatin1String(kItemsKey), previous);
