@@ -8,6 +8,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDockWidget>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -63,7 +64,8 @@ constexpr SortActionSpec kSortActions[] = {
 
 } // namespace
 
-MainWindow::MainWindow(const QString &startPath, QWidget *parent) : QMainWindow(parent)
+MainWindow::MainWindow(const QString &startPath, QWidget *parent)
+    : QMainWindow(parent), m_operations(this)
 {
     setWindowTitle(QStringLiteral("fm"));
     resize(1100, 680);
@@ -75,6 +77,10 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent) : QMainWindow(
     m_tabs->setTabsClosable(true);
     m_tabs->setMovable(true);
     setCentralWidget(m_tabs);
+    auto *operationsDock = qobject_cast<QDockWidget *>(m_operations.panelWidget());
+    addDockWidget(Qt::BottomDockWidgetArea, operationsDock);
+    if (operationsDock)
+        operationsDock->hide(); // aparece somente quando o primeiro lote for aceito
 
     auto *tb = addToolBar(tr("Navegação"));
     m_toolbar = tb;
@@ -183,6 +189,19 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent) : QMainWindow(
     m_gridDateAct = new QAction(tr("Mostrar data na grade"), this);
     m_gridDateAct->setObjectName(QStringLiteral("gridDateAction"));
     m_gridDateAct->setCheckable(true);
+    m_operationsAct = new QAction(tr("Painel de operações"), this);
+    m_operationsAct->setObjectName(QStringLiteral("operationsPanelAction"));
+    m_operationsAct->setCheckable(true);
+    m_operationsAct->setChecked(false);
+    connect(m_operationsAct, &QAction::toggled, this, [this](bool visible) {
+        if (auto *panel = qobject_cast<QDockWidget *>(m_operations.panelWidget()))
+            panel->setVisible(visible);
+    });
+    if (auto *panel = qobject_cast<QDockWidget *>(m_operations.panelWidget())) {
+        // Fechar o dock pelo botão próprio também desmarca a ação; setChecked
+        // com o mesmo valor não reemite toggled, então não há loop.
+        connect(panel, &QDockWidget::visibilityChanged, m_operationsAct, &QAction::setChecked);
+    }
     m_newTabAct = tb->addAction(QIcon::fromTheme("tab-new"), tr("Nova aba (Ctrl+T)"));
     m_newTabAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
 
@@ -265,6 +284,8 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent) : QMainWindow(
     m_viewMenu->addAction(m_hiddenAct);
     m_viewMenu->addAction(m_previewAct);
     m_viewMenu->addSeparator();
+    m_viewMenu->addAction(m_operationsAct);
+    m_viewMenu->addSeparator();
     m_viewMenu->addAction(m_zoomOutAct);
     m_viewMenu->addAction(m_zoomInAct);
     m_viewMenu->addAction(m_zoomResetAct);
@@ -346,6 +367,21 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent) : QMainWindow(
     connect(m_tabs, &QTabWidget::currentChanged, this, [this] { endPathEdit(); });
     connect(m_tabs, &QTabWidget::currentChanged, this, &MainWindow::syncSortActions);
 
+    connect(&m_operations, &OperationsManager::batchFinished, this,
+            [this](quint64 id, const QVector<FileOps::Result> &results) {
+                if (!m_closePending)
+                    statusBar()->showMessage(
+                        tr("Lote #%1 concluído (%2 item(ns))").arg(id).arg(results.size()));
+            });
+    connect(&m_operations, &OperationsManager::shutdownStatus, this,
+            [this](const QString &message) { statusBar()->showMessage(message); });
+    connect(&m_operations, &OperationsManager::shutdownFinished, this, [this] {
+        if (m_closePending) {
+            m_closePending = false;
+            close();
+        }
+    });
+
     // "Nova aba" abre na pasta da aba atual
     connect(m_newTabAct, &QAction::triggered, this, [this] {
         const FileTab *t = currentTab();
@@ -378,6 +414,16 @@ FileTab *MainWindow::currentTab() const
 FileTab *MainWindow::addTab(const QString &path)
 {
     auto *tab = new FileTab(path);
+    tab->setOperationsEnabled(true);
+    connect(tab, &FileTab::operationRequested, this,
+            [this](const FileOps::Request &request) {
+                const quint64 id = m_operations.start(request);
+                if (!id)
+                    return; // em shutdown o gerente recusa o lote: não confirmar início
+                m_operationsAct->setChecked(true); // setChecked dispara toggled e mostra o dock
+                statusBar()->showMessage(
+                    tr("Operação iniciada em segundo plano (%1 item(ns))").arg(request.sources.size()));
+            });
     tab->applyUiPreferences(m_ui);
     tab->setViewActions(m_listAct, m_iconsAct, m_previewAct, m_hiddenAct,
                         m_zoomInAct, m_zoomOutAct, m_zoomResetAct);
@@ -818,6 +864,18 @@ void MainWindow::closeEvent(QCloseEvent *e)
 {
     QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
     s.setValue(QStringLiteral("window/geometry"), saveGeometry());
+
+    if (m_closePending) {
+        e->ignore(); // shutdownFinished ainda não chegou: mantém janela, gerente e workers vivos
+        return;
+    }
+    if (m_operations.hasActiveBatches()) {
+        m_closePending = true;
+        m_operations.requestShutdown();
+        e->ignore();
+        return;
+    }
+    m_operations.requestShutdown(); // sem lotes: shutdownFinished é imediato e idempotente
     QMainWindow::closeEvent(e);
 }
 

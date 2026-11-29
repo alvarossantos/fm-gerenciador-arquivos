@@ -18,6 +18,9 @@ add_executable(fm
   src/ThumbnailProxy.cpp
   src/UiPreferences.cpp
   src/PropertiesDialog.cpp
+  src/FileOperations.cpp
+  src/OperationsManager.cpp
+  src/OperationsPanel.cpp
 )
 target_link_libraries(fm PRIVATE Qt6::Widgets)
 target_compile_options(fm PRIVATE -Wall -Wextra)
@@ -44,7 +47,7 @@ if(BUILD_TESTING)
   target_link_libraries(filetab_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME filetab_test COMMAND filetab_test)
   set_tests_properties(filetab_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-  add_executable(mainwindow_test tests/mainwindow_test.cpp src/MainWindow.cpp src/FileTab.cpp src/ThemeManager.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp)
+  add_executable(mainwindow_test tests/mainwindow_test.cpp src/MainWindow.cpp src/FileTab.cpp src/ThemeManager.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/FileOperations.cpp src/OperationsManager.cpp src/OperationsPanel.cpp)
   target_include_directories(mainwindow_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(mainwindow_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME mainwindow_test COMMAND mainwindow_test)
@@ -59,4 +62,9 @@ if(BUILD_TESTING)
   target_link_libraries(properties_dialog_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME properties_dialog_test COMMAND properties_dialog_test)
   set_tests_properties(properties_dialog_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  add_executable(operations_test tests/operations_test.cpp src/FileOperations.cpp src/OperationsManager.cpp src/OperationsPanel.cpp)
+  target_include_directories(operations_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(operations_test PRIVATE Qt6::Widgets Qt6::Test)
+  add_test(NAME operations_test COMMAND operations_test)
+  set_tests_properties(operations_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

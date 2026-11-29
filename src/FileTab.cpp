@@ -1468,7 +1468,8 @@ void FileTab::paste()
 
     const bool cut = md->data(QStringLiteral("application/x-kde-cutselection")).startsWith('1')
                      || md->data(QStringLiteral("x-special/gnome-copied-files")).startsWith("cut");
-    int ok = 0, fail = 0;
+    QStringList sources;
+    int fail = 0;
 
     for (const QUrl &u : md->urls()) {
         if (!u.isLocalFile())
@@ -1486,7 +1487,25 @@ void FileTab::paste()
         }
         if (cut && sfi.absolutePath() == m_path)
             continue;
+        sources << src;
+    }
 
+    if (m_operationsEnabled && !sources.isEmpty()) {
+        FileOps::Request request;
+        request.kind = cut ? FileOps::Kind::Move : FileOps::Kind::Copy;
+        request.destinationDir = m_path;
+        request.sources = sources;
+        emit operationRequested(request); // o status de início é emitido por quem aceita o lote
+        return;
+    }
+    if (m_operationsEnabled && fail && sources.isEmpty()) {
+        emit statusMessage(tr("%1 colado(s), %2 falha(s)").arg(0).arg(fail));
+        return;
+    }
+
+    int ok = 0;
+    for (const QString &src : sources) {
+        const QFileInfo sfi(src);
         const QString dst = uniquePath(m_path, sfi.fileName());
         bool good;
         if (cut) {

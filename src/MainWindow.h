@@ -2,6 +2,7 @@
 #include <QMainWindow>
 #include <QStringList>
 
+#include "OperationsManager.h"
 #include "UiPreferences.h"
 
 class FileTab;
@@ -81,7 +82,10 @@ private:
     QMenu *m_showAllTabsMenu = nullptr;
     UiPreferences m_ui;
     QString m_themeFile;
+    OperationsManager m_operations;
+    QAction *m_operationsAct = nullptr;
     int m_breadcrumbLimit = 4;
     bool m_bench = false;
     bool m_painted = false;
+    bool m_closePending = false;
 };
