@@ -11,6 +11,7 @@
 #include "FileOperations.h"
 #include "UiPreferences.h"
 
+class FavoritesModel;
 class QAbstractItemView;
 class QAction;
 class QFileSystemModel;
@@ -49,6 +50,8 @@ using LaunchHook = std::function<bool(const QString &, const QStringList &, cons
 void setLaunchHookForTests(LaunchHook hook);
 using PropertiesDialogHook = std::function<void(PropertiesDialog *)>;
 void setPropertiesDialogHookForTests(PropertiesDialogHook hook);
+using FixPathDialogHook = std::function<QString(const QString &)>;
+void setFixPathDialogHookForTests(FixPathDialogHook hook);
 
 class FileTab : public QWidget {
     Q_OBJECT
@@ -58,7 +61,9 @@ public:
 
     static constexpr int PlaceSectionRole = Qt::UserRole + 1;
     static constexpr int PlaceGroupRole = Qt::UserRole + 2;
+    static constexpr int FavoriteIndexRole = Qt::UserRole + 3;
 
+    void setFavorites(FavoritesModel *model);
     void applyUiPreferences(const UiPreferences &prefs);
     void setOperationsEnabled(bool enabled) { m_operationsEnabled = enabled; }
     QString menuLabel(const QString &label, const QString &shortcut = QString()) const;
@@ -98,6 +103,10 @@ signals:
     void openInNewTab(const QString &path);
     void customizeRequested();
     void operationRequested(const FileOps::Request &request);
+
+private slots:
+    void rebuildPlaces();
+    void toggleFavoritesSection();
 
 private:
     QAbstractItemView *currentView() const;
@@ -175,4 +184,6 @@ private:
     DensityDelegate *m_densityDelegate = nullptr;
     GridLegendDelegate *m_gridLegendDelegate = nullptr;
     UiPreferences m_ui;
+    FavoritesModel *m_favorites = nullptr;
+    bool m_favoritesCollapsed = false;
 };

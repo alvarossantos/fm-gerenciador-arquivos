@@ -1,4 +1,5 @@
 #include "FileTab.h"
+#include "FavoritesModel.h"
 #include "PropertiesDialog.h"
 #include "ThumbnailProxy.h"
 
@@ -344,6 +345,7 @@ bool mimeQueryForTestsSet = false;
 ExecutableChooserHook executableChooserHook;
 LaunchHook launchHook;
 PropertiesDialogHook propertiesDialogHook;
+FixPathDialogHook fixPathDialogHook;
 
 QString terminalProgram()
 {
@@ -444,6 +446,57 @@ void setPropertiesDialogHookForTests(PropertiesDialogHook hook)
 {
     propertiesDialogHook = std::move(hook);
 }
+
+void setFixPathDialogHookForTests(FixPathDialogHook hook)
+{
+    fixPathDialogHook = std::move(hook);
+}
+
+namespace {
+
+class FavoriteDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override
+    {
+        if (!index.data(FileTab::FavoriteIndexRole).isValid()) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        opt.text.clear();
+        QStyledItemDelegate::paint(painter, opt, index);
+
+        const bool broken = !(opt.state & QStyle::State_Enabled);
+        const QFontMetrics fm(opt.font);
+        QRect text = opt.rect.adjusted(opt.decorationSize.width() + 10, 2, -6, -2);
+        painter->save();
+        painter->setClipRect(text);
+        painter->setPen(opt.palette.color(broken ? QPalette::LinkVisited : QPalette::Text));
+        painter->drawText(text.adjusted(0, 0, 0, -fm.height()), Qt::AlignLeft | Qt::AlignVCenter,
+                          index.data(Qt::DisplayRole).toString());
+        painter->setPen(opt.palette.color(broken ? QPalette::LinkVisited : QPalette::PlaceholderText));
+        painter->drawText(text.adjusted(0, fm.height(), 0, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                          broken ? QObject::tr("Caminho indisponível: %1")
+                                   .arg(index.data(Qt::UserRole).toString())
+                                 : index.data(Qt::UserRole).toString());
+        painter->restore();
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        const QSize base = QStyledItemDelegate::sizeHint(option, index);
+        if (!index.data(FileTab::FavoriteIndexRole).isValid())
+            return base;
+        return QSize(base.width(), QFontMetrics(option.font).height() * 2 + 8);
+    }
+};
+
+} // namespace
 
 QString FileTab::desktopFileForId(const QString &id) const
 {
@@ -580,6 +633,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_places->setMinimumWidth(190);
     m_places->setFrameShape(QFrame::NoFrame);
     m_places->setIconSize(QSize(20, 20));
+    m_places->setItemDelegate(new FavoriteDelegate(m_places));
 
     struct PlaceItem { QString label; QString path; QString icon; };
     QVector<PlaceItem> places;
@@ -885,15 +939,34 @@ void FileTab::openPath(const QString &path)
         QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 }
 
-void FileTab::applyUiPreferences(const UiPreferences &prefs)
+void FileTab::setFavorites(FavoritesModel *model)
 {
-    m_ui = prefs;
+    m_favorites = model;
+    if (m_favorites)
+        connect(m_favorites, &FavoritesModel::changed, this, &FileTab::rebuildPlaces);
+    rebuildPlaces();
+}
+
+void FileTab::toggleFavoritesSection()
+{
+    m_favoritesCollapsed = !m_favoritesCollapsed;
+    for (int i = 0; i < m_places->count(); ++i) {
+        QListWidgetItem *it = m_places->item(i);
+        if (it->data(PlaceGroupRole).toString() == QStringLiteral("favorites")
+            && !it->data(PlaceSectionRole).isValid())
+            it->setHidden(m_favoritesCollapsed);
+    }
+}
+
+void FileTab::rebuildPlaces()
+{
+    const QSignalBlocker blocker(m_places);
 
     struct Entry { QIcon icon; QString label; QString path; };
     QVector<Entry> entries;
     for (int i = 0; i < m_places->count(); ++i) {
         QListWidgetItem *it = m_places->item(i);
-        if (it->data(PlaceSectionRole).isValid())
+        if (it->data(PlaceSectionRole).isValid() || it->data(FavoriteIndexRole).isValid())
             continue;
         const QString path = it->data(Qt::UserRole).toString();
         if (!path.isEmpty())
@@ -916,6 +989,7 @@ void FileTab::applyUiPreferences(const UiPreferences &prefs)
         return it;
     };
 
+    const bool compact = m_ui.preset == UiPreset::Compact;
     addSection(tr("Lugares"), QStringLiteral("places"));
     for (const Entry &entry : entries) {
         auto *it = new QListWidgetItem(entry.icon, entry.label, m_places);
@@ -923,6 +997,26 @@ void FileTab::applyUiPreferences(const UiPreferences &prefs)
         it->setData(PlaceGroupRole, QStringLiteral("places"));
     }
     addSection(tr("Da aba"), QStringLiteral("tab"));
+    if (compact) {
+        const int total = m_favorites ? m_favorites->count() : 0;
+        addSection(tr("★ Favoritos (%1)").arg(total), QStringLiteral("favorites"));
+    }
+    if (m_favorites) {
+        const QVector<FavoritesModel::Favorite> favorites = m_favorites->items();
+        for (int i = 0; i < favorites.size(); ++i) {
+            const FavoritesModel::Favorite &favorite = favorites.at(i);
+            const bool available = QDir(favorite.path).exists();
+            auto *it = new QListWidgetItem(
+                QIcon::fromTheme(available ? QStringLiteral("folder") : QStringLiteral("dialog-warning")),
+                favorite.label, m_places);
+            it->setData(Qt::UserRole, favorite.path);
+            it->setData(FavoriteIndexRole, i);
+            it->setData(PlaceGroupRole, compact ? QStringLiteral("favorites") : QStringLiteral("tab"));
+            it->setToolTip(available ? favorite.path : tr("Caminho indisponível: %1").arg(favorite.path));
+            if (!available)
+                it->setFlags(it->flags() & ~Qt::ItemIsEnabled);
+        }
+    }
     addControl(tr("Mais…"), QStringLiteral("control-more"));
     addSection(tr("Dispositivos"), QStringLiteral("devices"));
     addControl(tr("Personalizar…"), QStringLiteral("control-customize"));
@@ -930,10 +1024,12 @@ void FileTab::applyUiPreferences(const UiPreferences &prefs)
     for (int i = 0; i < m_places->count(); ++i) {
         const QString group = m_places->item(i)->data(PlaceGroupRole).toString();
         bool hidden = false;
-        switch (prefs.preset) {
+        switch (m_ui.preset) {
         case UiPreset::Compact:
             hidden = group == QStringLiteral("tab") || group == QStringLiteral("devices")
-                  || group == QStringLiteral("control-customize");
+                  || group == QStringLiteral("control-customize")
+                  || (m_favoritesCollapsed && group == QStringLiteral("favorites")
+                      && !m_places->item(i)->data(PlaceSectionRole).isValid());
             break;
         case UiPreset::Balanced:
             hidden = group == QStringLiteral("devices")
@@ -946,6 +1042,12 @@ void FileTab::applyUiPreferences(const UiPreferences &prefs)
         }
         m_places->item(i)->setHidden(hidden);
     }
+}
+
+void FileTab::applyUiPreferences(const UiPreferences &prefs)
+{
+    m_ui = prefs;
+    rebuildPlaces();
 
     const int treeSide = qMax(8, prefs.iconSize / 2);
     const int gridCell = qMax(96, prefs.iconSize * 2 + 48);
