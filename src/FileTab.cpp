@@ -14,6 +14,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFileSystemModel>
+#include <QKeyEvent>
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -346,6 +347,7 @@ ExecutableChooserHook executableChooserHook;
 LaunchHook launchHook;
 PropertiesDialogHook propertiesDialogHook;
 FixPathDialogHook fixPathDialogHook;
+PlacesMenuHook placesMenuHook;
 
 QString terminalProgram()
 {
@@ -450,6 +452,11 @@ void setPropertiesDialogHookForTests(PropertiesDialogHook hook)
 void setFixPathDialogHookForTests(FixPathDialogHook hook)
 {
     fixPathDialogHook = std::move(hook);
+}
+
+void setPlacesMenuHookForTests(PlacesMenuHook hook)
+{
+    placesMenuHook = std::move(hook);
 }
 
 namespace {
@@ -634,6 +641,10 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_places->setFrameShape(QFrame::NoFrame);
     m_places->setIconSize(QSize(20, 20));
     m_places->setItemDelegate(new FavoriteDelegate(m_places));
+    m_places->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_places->installEventFilter(this);
+    connect(m_places, &QListWidget::customContextMenuRequested, this,
+            [this](const QPoint &pos) { showPlacesContextMenu(pos); });
 
     struct PlaceItem { QString label; QString path; QString icon; };
     QVector<PlaceItem> places;
@@ -1220,6 +1231,25 @@ void FileTab::showContextMenu(const QPoint &pos)
         const QMimeData *md = QGuiApplication::clipboard()->mimeData();
         act->setEnabled(md && md->hasUrls());
     };
+    const auto addFavoritePin = [this, &menu, &label](const QString &path) {
+        if (!m_favorites || path.isEmpty() || path == QStringLiteral("/"))
+            return;
+        const QString clean = QDir::cleanPath(path);
+        bool already = false;
+        for (const FavoritesModel::Favorite &favorite : m_favorites->items()) {
+            if (favorite.path == clean) {
+                already = true;
+                break;
+            }
+        }
+        QAction *act = menu.addAction(QIcon::fromTheme(QStringLiteral("star")),
+                                      label(tr("★ Fixar nos favoritos")), this, [this, clean] {
+            if (m_favorites->add(clean))
+                emit statusMessage(tr("Favorito fixado"));
+        });
+        act->setObjectName(QStringLiteral("favoritePinAction"));
+        act->setEnabled(!already);
+    };
 
     if (sel.isEmpty()) {
         menu.addAction(QIcon::fromTheme("folder-new"), label(tr("Nova pasta…")), this, [this] { newFolder(); });
@@ -1234,6 +1264,7 @@ void FileTab::showContextMenu(const QPoint &pos)
         addViewMenu(view);
         menu.addAction(label(tr("Abrir terminal aqui")), this, [this] { openTerminal(m_path); });
         menu.addAction(label(tr("Propriedades da pasta")), this, [this] { showProperties(m_path); });
+        addFavoritePin(m_path);
     } else if (one && oneDir) {
         menu.addAction(label(tr("Abrir"), QStringLiteral("Enter")), this, [this, first] { openPath(first); });
         menu.addAction(label(tr("Abrir em nova aba")), this, [this, first] { emit openInNewTab(first); });
@@ -1254,6 +1285,7 @@ void FileTab::showContextMenu(const QPoint &pos)
         menu.addSeparator();
         menu.addAction(label(tr("Propriedades"), QStringLiteral("Alt+Enter")), this,
                       [this, first] { showProperties(first); });
+        addFavoritePin(first);
     } else if (one) {
         menu.addAction(label(tr("Abrir"), QStringLiteral("Enter")), this, [this, first] { openPath(first); });
         QMenu *openWith = menu.addMenu(QIcon::fromTheme("applications-accessories"), label(tr("Abrir com…")));
@@ -1296,6 +1328,82 @@ void FileTab::showContextMenu(const QPoint &pos)
     if (contextMenuHook)
         contextMenuHook(&menu, sel);
     menu.exec(v->viewport()->mapToGlobal(pos));
+}
+
+void FileTab::showPlacesContextMenu(const QPoint &pos)
+{
+    QListWidgetItem *item = m_places->itemAt(pos);
+    if (!item || !item->data(FavoriteIndexRole).isValid() || !m_favorites)
+        return;
+    const int index = item->data(FavoriteIndexRole).toInt();
+    if (index < 0 || index >= m_favorites->count())
+        return;
+    const QString path = item->data(Qt::UserRole).toString();
+    const bool available = QDir(path).exists();
+    m_places->setCurrentItem(item);
+
+    QMenu menu(this);
+    const auto add = [&menu](const QString &text, const QString &name, bool enabled,
+                             const std::function<void()> &fn) {
+        QAction *action = menu.addAction(text, fn);
+        action->setObjectName(name);
+        action->setEnabled(enabled);
+        return action;
+    };
+    add(tr("Abrir"), QStringLiteral("favoriteOpenAction"), available,
+        [this, path] { goTo(path); });
+    add(tr("Abrir em nova aba"), QStringLiteral("favoriteOpenNewTabAction"), available,
+        [this, path] { emit openInNewTab(path); });
+    add(tr("Mover para cima"), QStringLiteral("favoriteMoveUpAction"), index > 0,
+        [this, index] { m_favorites->move(index, index - 1); });
+    add(tr("Mover para baixo"), QStringLiteral("favoriteMoveDownAction"),
+        index + 1 < m_favorites->count(), [this, index] { m_favorites->move(index, index + 1); });
+    add(tr("Corrigir caminho…"), QStringLiteral("favoriteFixAction"), true, [this, index, path] {
+        const QString chosen = fixPathDialogHook ? fixPathDialogHook(path)
+            : QFileDialog::getExistingDirectory(this, tr("Corrigir caminho"), path);
+        if (chosen.isEmpty())
+            return;
+        if (!m_favorites->setPath(index, chosen))
+            emit statusMessage(tr("Caminho já está nos favoritos"));
+    });
+    add(tr("Remover favorito"), QStringLiteral("favoriteRemoveAction"), true, [this, index] {
+        if (m_favorites->remove(index))
+            emit statusMessage(tr("Favorito removido"));
+    });
+
+    if (placesMenuHook)
+        placesMenuHook(&menu, index);
+    menu.exec(m_places->viewport()->mapToGlobal(pos));
+}
+
+bool FileTab::eventFilter(QObject *obj, QEvent *event)
+{
+    if (obj == m_places && event->type() == QEvent::KeyPress) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (key->modifiers() & Qt::AltModifier && m_favorites && m_places->currentItem()
+            && m_places->currentItem()->data(FavoriteIndexRole).isValid()) {
+            int delta = 0;
+            if (key->key() == Qt::Key_Up)
+                delta = -1;
+            else if (key->key() == Qt::Key_Down)
+                delta = 1;
+            if (delta != 0) {
+                const int index = m_places->currentItem()->data(FavoriteIndexRole).toInt();
+                const int target = index + delta;
+                if (index >= 0 && target >= 0 && target < m_favorites->count()
+                    && m_favorites->move(index, target)) {
+                    for (int i = 0; i < m_places->count(); ++i) {
+                        if (m_places->item(i)->data(FavoriteIndexRole).toInt() == target) {
+                            m_places->setCurrentItem(m_places->item(i));
+                            break;
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+    return QWidget::eventFilter(obj, event);
 }
 
 void FileTab::addNewMenu(QMenu *menu)

@@ -14,10 +14,13 @@
 class FavoritesModel;
 class QAbstractItemView;
 class QAction;
+class QEvent;
 class QFileSystemModel;
 class QLabel;
 class QListView;
 class QListWidget;
+class QMenu;
+class QPoint;
 class QMenu;
 class QProcess;
 class QProgressDialog;
@@ -52,6 +55,8 @@ using PropertiesDialogHook = std::function<void(PropertiesDialog *)>;
 void setPropertiesDialogHookForTests(PropertiesDialogHook hook);
 using FixPathDialogHook = std::function<QString(const QString &)>;
 void setFixPathDialogHookForTests(FixPathDialogHook hook);
+using PlacesMenuHook = std::function<void(QMenu *, int)>;
+void setPlacesMenuHookForTests(PlacesMenuHook hook);
 
 class FileTab : public QWidget {
     Q_OBJECT
@@ -104,9 +109,13 @@ signals:
     void customizeRequested();
     void operationRequested(const FileOps::Request &request);
 
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override;
+
 private slots:
     void rebuildPlaces();
     void toggleFavoritesSection();
+    void showPlacesContextMenu(const QPoint &pos);
 
 private:
     QAbstractItemView *currentView() const;
