@@ -119,12 +119,23 @@ persistência após reabrir o app.
 `ydotool` sobre o compositor Umbriel. Os testes rodam com
 `QT_QPA_PLATFORM=offscreen` (`CMakeLists.txt:55`), onde
 `QDragManager::drag()` não tem transporte; `QTest` injeta via `notify` e
-`QDropEvent` sintético é descartado. Com eventos nativos, `ydotool` não entrega
-ao compositor nesta sessão. Por isso a reordenação é exercitada pelo mesmo
-caminho interno que `QAbstractItemView::dropEvent` executa no `InternalMove`
-(mover o item e emitir `rowsMoved`), como em `mainwindow_test.cpp:3290`. O
-gesto visual pela alça segue sem automação; a checagem da alça cobre a
-regressão relatada.
+`QDropEvent` sintético é descartado pelo `notify`. Com eventos nativos,
+`ydotool` não entrega ao compositor nesta sessão. Também foi tentado um injetor
+XTEST próprio via XWayland (`DISPLAY=:0`, `libXtst` já instalada): o X server
+aceita `XTestFakeMotionEvent`/`XTestFakeButtonEvent`, mas o XWayland não repassa
+eventos sintéticos ao seat Wayland — nem um clique simples no botão
+**Adicionar favorito…** chegou ao fm. A via privada também foi esgotada:
+`qdnd_p.h` expõe `setCurrentTarget()`, mas não define origem nem reconstrói o
+`QDrag` em curso; `QApplication::notify()` (`qapplication.cpp:2988-3046`) só
+redireciona `Drop` para um alvo aceito por `DragEnter`, e `QDropEvent::source()`
+(`qevent.cpp:3223`) sempre lê `QDragManager::self()->source()` — sem alvo, o
+drop é descartado. `QBasicDrag` depende do transporte do backend, ausente no
+`offscreen` e no Wayland sem compositor. Por isso a reordenação é exercitada
+pelo mesmo caminho interno que `QAbstractItemView::dropEvent` executa no
+`InternalMove` (mover o item e emitir `rowsMoved`), como em
+`mainwindow_test.cpp:3290`. O gesto visual da alça até a nova posição segue
+sem automação e **não** pode ser reportado como validado; a checagem da alça
+cobre apenas a regressão relatada.
 
 CTest externo 7/8: único erro é `QVERIFY(createUnixSocket(socketPath))` em
 `tests/operations_test.cpp:783` (`bind()` → `EPERM`), já registrado como
