@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QLockFile>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -38,6 +39,7 @@ private slots:
     void isAvailableUsesDirectory();
     void twoLiveModelsPreserveEachOthersAdditions();
     void concurrentProcessesKeepBothAdditions();
+    void saveFailureIsReportedAndNotApplied();
 
 private:
     static QSettings settings()
@@ -261,6 +263,29 @@ void FavoritesModelTest::concurrentProcessesKeepBothAdditions()
     QCOMPARE(reopened.count(), 2);
     QCOMPARE(reopened.items().at(0).path, a);
     QCOMPARE(reopened.items().at(1).path, b);
+}
+
+void FavoritesModelTest::saveFailureIsReportedAndNotApplied()
+{
+    const QString blocked = m_config->filePath(QStringLiteral("bloqueado"));
+    QVERIFY(QDir().mkpath(blocked + QStringLiteral("/fm")));
+    QVERIFY(QDir().mkpath(blocked + QStringLiteral("/fm/fm.conf")));
+    const QString previousPath = QFileInfo(settings().fileName()).absolutePath();
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, blocked);
+    const auto restore = qScopeGuard(
+        [previousPath] { QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, previousPath); });
+
+    QSettings s = settings();
+    FavoritesModel model(&s);
+    QSignalSpy spy(&model, &FavoritesModel::changed);
+
+    QVERIFY2(!model.add(QStringLiteral("/tmp/fm-sem-gravacao"), QStringLiteral("X")),
+             "add retornou sucesso com QSettings::AccessError");
+    QCOMPARE(model.count(), 0);
+    QCOMPARE(spy.count(), 0);
+
+    FavoritesModel check(&s);
+    QCOMPARE(check.count(), 0);
 }
 
 int main(int argc, char *argv[])

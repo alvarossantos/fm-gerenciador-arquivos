@@ -38,7 +38,7 @@ private:
     QString lockFilePath() const;
     bool lockForWrite(QLockFile &lock) const;
     Items persisted() const;
-    void save(const Items &items);
+    bool save(const Items &items);
     static int indexOfPath(const Items &items, const QString &path);
 
     QVector<Favorite> m_items;

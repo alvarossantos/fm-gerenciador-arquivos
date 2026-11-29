@@ -10,7 +10,7 @@ Branch: `feat/favoritos-persistentes` — base `main@9ef8a3d`.
 | Build Release (`cmake --build build-release -j4`) | ok, **0 warnings** |
 | CTest Release | **8/8** (100%), 2 execuções consecutivas |
 | CTest Debug | **8/8** (100%), 2 execuções consecutivas |
-| Bench (7 rodadas, 1ª descartada) | **mediana 169 ms** das 6 restantes — abaixo do limite de 180 ms |
+| Bench (7 rodadas, 1ª descartada) | **mediana 110 ms** das 6 restantes — abaixo do limite de 180 ms |
 | Validação visual no iNiR | aprovada pelo usuário nos três presets com `app-palette.json`, capturas refeitas após a alça de arraste |
 
 ## Bench
@@ -25,7 +25,9 @@ Medida original: 159, 157, 121, 95, 87, 89, 86 ms (mediana 92,0 ms).
 Medida intermediária, após teclado e alça: 156, 163, 158, 154, 156, 155, 146 ms
 (mediana 155,5 ms). Medida final, após lock entre processos e ativação por `Enter`:
 149, 154, 168, 160, 175, 170, 178 ms. Descartada a 1ª (149); das seis restantes
-(154, 168, 160, 175, 170, 178), mediana **169 ms**.
+(154, 168, 160, 175, 170, 178), mediana 169 ms. Medida final, após a verificação
+de `QSettings::sync()`: 134, 108, 120, 112, 121, 108, 105 ms. Descartada a 1ª (134);
+das seis restantes (108, 120, 112, 121, 108, 105), mediana **110 ms**.
 
 ## Validação visual
 
@@ -71,4 +73,9 @@ Confirmação do usuário: **Validado**.
   inicia o filho, grava sua alteração e libera; sem lock, apenas um favorito sobrevive.
 - `Enter`/`Return` em favorito válido na lateral chama a mesma navegação do clique;
   favorito quebrado continua apenas avisando, e o cabeçalho recolhível mantém Espaço/Enter.
+- Quarta rodada de review: `save()` passou a retornar `bool`, verificando
+  `QSettings::status()` após `sync()`. Em `AccessError`, o valor anterior é restaurado
+  no cache do `QSettings` e o mutador retorna `false` sem atualizar `m_items` nem emitir
+  `changed()`. O teste `saveFailureIsReportedAndNotApplied` usa `fm.conf` como diretório,
+  de modo que o lock é criado mas a gravação falha; sem a correção `add()` retornava sucesso.
 - A interface não mudou visualmente nesta rodada; as capturas aprovadas permanecem válidas.

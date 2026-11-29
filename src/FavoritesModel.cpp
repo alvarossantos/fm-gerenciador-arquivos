@@ -64,7 +64,8 @@ bool FavoritesModel::add(const QString &path, const QString &label)
     }
 
     current.append({ clean, text });
-    save(current);
+    if (!save(current))
+        return false;
     m_items = current;
     lock.unlock();
     emit changed();
@@ -86,7 +87,8 @@ bool FavoritesModel::remove(int index)
     if (at < 0)
         return false;
     current.removeAt(at);
-    save(current);
+    if (!save(current))
+        return false;
     m_items = current;
     lock.unlock();
     emit changed();
@@ -110,7 +112,8 @@ bool FavoritesModel::move(int from, int to)
     if (source < 0 || target < 0 || source == target)
         return false;
     current.move(source, target);
-    save(current);
+    if (!save(current))
+        return false;
     m_items = current;
     lock.unlock();
     emit changed();
@@ -154,7 +157,8 @@ bool FavoritesModel::reorder(const QVector<int> &order)
     if (reordered == current)
         return false;
 
-    save(reordered);
+    if (!save(reordered))
+        return false;
     m_items = reordered;
     lock.unlock();
     emit changed();
@@ -182,7 +186,8 @@ bool FavoritesModel::setPath(int index, const QString &path)
         return false;
 
     current[at].path = clean;
-    save(current);
+    if (!save(current))
+        return false;
     m_items = current;
     lock.unlock();
     emit changed();
@@ -235,7 +240,7 @@ FavoritesModel::Items FavoritesModel::persisted() const
     return items;
 }
 
-void FavoritesModel::save(const Items &items)
+bool FavoritesModel::save(const Items &items)
 {
     QJsonArray array;
     for (const Favorite &favorite : items) {
@@ -244,9 +249,20 @@ void FavoritesModel::save(const Items &items)
         object.insert(QLatin1String(kLabelKey), favorite.label);
         array.append(object);
     }
+
+    const QVariant previous = m_settings->value(QLatin1String(kItemsKey));
     m_settings->setValue(QLatin1String(kItemsKey),
                          QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact)));
     m_settings->sync();
+    if (m_settings->status() == QSettings::NoError)
+        return true;
+
+    if (previous.isValid())
+        m_settings->setValue(QLatin1String(kItemsKey), previous);
+    else
+        m_settings->remove(QLatin1String(kItemsKey));
+    m_settings->sync();
+    return false;
 }
 
 int FavoritesModel::indexOfPath(const Items &items, const QString &path)
