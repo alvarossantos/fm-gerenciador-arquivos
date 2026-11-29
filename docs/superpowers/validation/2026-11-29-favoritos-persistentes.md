@@ -8,9 +8,9 @@ Branch: `feat/favoritos-persistentes` — base `main@9ef8a3d`.
 |---|---|
 | `git diff --check` | vazio |
 | Build Release (`cmake --build build-release -j4`) | ok, **0 warnings** |
-| CTest Release | **8/8** (100%), 3 execuções consecutivas |
-| CTest Debug | **8/8** (100%), 3 execuções consecutivas |
-| Bench (7 rodadas, 1ª descartada) | **mediana 155,5 ms** das 6 restantes — abaixo do limite de 180 ms |
+| CTest Release | **8/8** (100%), 2 execuções consecutivas |
+| CTest Debug | **8/8** (100%), 2 execuções consecutivas |
+| Bench (7 rodadas, 1ª descartada) | **mediana 169 ms** das 6 restantes — abaixo do limite de 180 ms |
 | Validação visual no iNiR | aprovada pelo usuário nos três presets com `app-palette.json`, capturas refeitas após a alça de arraste |
 
 ## Bench
@@ -22,9 +22,10 @@ XDG_CONFIG_HOME=<temp> QT_QPA_PLATFORM=offscreen ./build-release/fm --bench <tem
 ```
 
 Medida original: 159, 157, 121, 95, 87, 89, 86 ms (mediana 92,0 ms).
-Medida final, após todas as correções de teclado e da alça: 156, 163, 158, 154, 156,
-155, 146 ms. Descartada a 1ª (156); das seis restantes (163, 158, 154, 156, 155, 146),
-mediana **155,5 ms**.
+Medida intermediária, após teclado e alça: 156, 163, 158, 154, 156, 155, 146 ms
+(mediana 155,5 ms). Medida final, após lock entre processos e ativação por `Enter`:
+149, 154, 168, 160, 175, 170, 178 ms. Descartada a 1ª (149); das seis restantes
+(154, 168, 160, 175, 170, 178), mediana **169 ms**.
 
 ## Validação visual
 
@@ -62,3 +63,12 @@ Confirmação do usuário: **Validado**.
   escrita na config real do usuário. A asserção de ordem persistida foi trocada de busca
   de letras no JSON bruto para leitura estruturada via `FavoritesModel` — o nome
   aleatório do `QTemporaryDir` continha `A`/`B`/`C` e causava falha intermitente.
+- Terceira rodada de review: todos os cinco mutadores (`add`, `remove`, `move`, `reorder`,
+  `setPath`) passaram a envolver leitura, mutação e gravação em um `QLockFile` compartilhado.
+  O arquivo de lock usa `.favorites.lock` porque o `QSettings::sync()` do Qt 6 já usa
+  `fm.conf.lock` internamente; o diretório de config é criado antes do lock. O teste
+  `concurrentProcessesKeepBothAdditions` usa dois processos reais: o pai segura a lock,
+  inicia o filho, grava sua alteração e libera; sem lock, apenas um favorito sobrevive.
+- `Enter`/`Return` em favorito válido na lateral chama a mesma navegação do clique;
+  favorito quebrado continua apenas avisando, e o cabeçalho recolhível mantém Espaço/Enter.
+- A interface não mudou visualmente nesta rodada; as capturas aprovadas permanecem válidas.

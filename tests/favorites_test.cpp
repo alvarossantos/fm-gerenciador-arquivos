@@ -1,10 +1,20 @@
 #include <QtTest>
 
+#include <QApplication>
+#include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLockFile>
+#include <QProcess>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QThread>
 
 #include <memory>
 
@@ -27,6 +37,7 @@ private slots:
     void malformedJsonStartsEmpty();
     void isAvailableUsesDirectory();
     void twoLiveModelsPreserveEachOthersAdditions();
+    void concurrentProcessesKeepBothAdditions();
 
 private:
     static QSettings settings()
@@ -201,5 +212,77 @@ void FavoritesModelTest::twoLiveModelsPreserveEachOthersAdditions()
     QCOMPARE(reopened.items().at(2).path, QStringLiteral("/tmp/fm-janela-c"));
 }
 
-QTEST_MAIN(FavoritesModelTest)
+void FavoritesModelTest::concurrentProcessesKeepBothAdditions()
+{
+    QSettings s = settings();
+    s.remove(QStringLiteral("favorites/items"));
+    s.sync();
+    QVERIFY(QDir().mkpath(QFileInfo(s.fileName()).absolutePath()));
+
+    const QString a = QStringLiteral("/tmp/fm-proc-a");
+    const QString b = QStringLiteral("/tmp/fm-proc-b");
+    const QString started = m_config->filePath(QStringLiteral("child-started"));
+    const QString done = m_config->filePath(QStringLiteral("child-done"));
+    QFile::remove(started);
+    QFile::remove(done);
+
+    QLockFile lock(s.fileName() + QStringLiteral(".favorites.lock"));
+    lock.setStaleLockTime(30000);
+    QVERIFY2(lock.tryLock(5000), "não conseguiu segurar o lock de favoritos");
+
+    QProcess child;
+    child.setProgram(QCoreApplication::applicationFilePath());
+    child.setArguments({ QStringLiteral("--child-add"), b, QStringLiteral("B"), started, done });
+    child.start();
+    QVERIFY2(child.waitForStarted(5000), qPrintable(child.errorString()));
+
+    QElapsedTimer wait;
+    wait.start();
+    while (!QFile::exists(started) && wait.elapsed() < 5000)
+        QThread::msleep(10);
+    QVERIFY2(QFile::exists(started), "processo filho não iniciou a mutação");
+
+    QJsonArray array;
+    QJsonObject object;
+    object.insert(QStringLiteral("path"), a);
+    object.insert(QStringLiteral("label"), QStringLiteral("A"));
+    array.append(object);
+    QSettings writer = settings();
+    writer.setValue(QStringLiteral("favorites/items"),
+                    QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact)));
+    writer.sync();
+    lock.unlock();
+
+    QVERIFY2(child.waitForFinished(10000), qPrintable(child.errorString()));
+    QCOMPARE(child.exitCode(), 0);
+    QVERIFY2(QFile::exists(done), "processo filho não concluiu a mutação");
+
+    FavoritesModel reopened(&s);
+    QCOMPARE(reopened.count(), 2);
+    QCOMPARE(reopened.items().at(0).path, a);
+    QCOMPARE(reopened.items().at(1).path, b);
+}
+
+int main(int argc, char *argv[])
+{
+    QApplication app(argc, argv);
+    const QStringList args = app.arguments();
+    if (args.size() == 6 && args.at(1) == QStringLiteral("--child-add")) {
+        const auto touch = [](const QString &file) {
+            QFile marker(file);
+            if (marker.open(QIODevice::WriteOnly))
+                marker.write("ok");
+        };
+        touch(args.at(4));
+        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+        FavoritesModel model(&s);
+        const bool ok = model.add(args.at(2), args.at(3));
+        touch(args.at(5));
+        return ok ? 0 : 1;
+    }
+
+    FavoritesModelTest test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "favorites_test.moc"

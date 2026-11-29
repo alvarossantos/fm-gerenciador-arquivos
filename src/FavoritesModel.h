@@ -3,6 +3,7 @@
 #include <QString>
 #include <QVector>
 
+class QLockFile;
 class QSettings;
 
 class FavoritesModel : public QObject {
@@ -34,6 +35,8 @@ private:
     using Items = QVector<Favorite>;
 
     void load();
+    QString lockFilePath() const;
+    bool lockForWrite(QLockFile &lock) const;
     Items persisted() const;
     void save(const Items &items);
     static int indexOfPath(const Items &items, const QString &path);

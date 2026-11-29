@@ -520,6 +520,7 @@ private slots:
     void brokenFavoriteReachableByKeyboard();
     void altArrowKeepsSelectionOnFavorite();
     void favoritesDragStartsOnlyFromHandle();
+    void validFavoriteOpensWithEnter();
 };
 
 void MainWindowTest::shortcutActionsHaveReadableLabels()
@@ -3504,6 +3505,35 @@ void MainWindowTest::favoritesDragStartsOnlyFromHandle()
     QVERIFY2(itemA->flags() & Qt::ItemIsDragEnabled, "favorito não permite arraste pela alça");
     QVERIFY2(!favoriteDragHandleAt(places, textPos), "arraste começa pelo texto do favorito");
     QVERIFY2(favoriteDragHandleAt(places, handlePos), "alça de arraste ausente no favorito");
+}
+
+void MainWindowTest::validFavoriteOpensWithEnter()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString start = root.filePath(QStringLiteral("inicio"));
+    const QString target = root.filePath(QStringLiteral("alvo"));
+    QVERIFY(QDir().mkpath(start));
+    QVERIFY(QDir().mkpath(target));
+
+    MainWindow w(start);
+    w.show();
+    QVERIFY(w.favorites()->add(target, QStringLiteral("Alvo")));
+
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QListWidgetItem *item = favoriteItem(places, target);
+    QVERIFY(item);
+    places->setCurrentItem(item);
+    QCOMPARE(tab->currentPath(), QDir::cleanPath(start));
+
+    QTest::keyClick(places, Qt::Key_Return);
+    QApplication::processEvents();
+    QCOMPARE(tab->currentPath(), QDir::cleanPath(target));
 }
 
 QTEST_MAIN(MainWindowTest)

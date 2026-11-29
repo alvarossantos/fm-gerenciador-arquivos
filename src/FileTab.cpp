@@ -1501,10 +1501,14 @@ bool FileTab::eventFilter(QObject *obj, QEvent *event)
             return true;
         }
         if (current && current->data(FavoriteIndexRole).isValid()
-            && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)
-            && !QDir(current->data(Qt::UserRole).toString()).exists()) {
-            emit statusMessage(
-                tr("Caminho indisponível: use Corrigir caminho no menu da lateral"));
+            && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+            const QString path = current->data(Qt::UserRole).toString();
+            if (!QDir(path).exists()) {
+                emit statusMessage(
+                    tr("Caminho indisponível: use Corrigir caminho no menu da lateral"));
+            } else {
+                goTo(path);
+            }
             return true;
         }
         if (key->modifiers() & Qt::AltModifier && m_favorites && m_places->currentItem()

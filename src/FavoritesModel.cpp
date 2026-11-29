@@ -5,8 +5,11 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
 #include <QSet>
 #include <QSettings>
+
+#include <chrono>
 
 namespace {
 constexpr char kItemsKey[] = "favorites/items";
@@ -45,6 +48,10 @@ bool FavoritesModel::add(const QString &path, const QString &label)
     if (clean.isEmpty() || clean == QStringLiteral("/"))
         return false;
 
+    QLockFile lock(lockFilePath());
+    if (!lockForWrite(lock))
+        return false;
+
     Items current = persisted();
     if (indexOfPath(current, clean) >= 0)
         return false;
@@ -59,6 +66,7 @@ bool FavoritesModel::add(const QString &path, const QString &label)
     current.append({ clean, text });
     save(current);
     m_items = current;
+    lock.unlock();
     emit changed();
     return true;
 }
@@ -67,6 +75,11 @@ bool FavoritesModel::remove(int index)
 {
     if (index < 0 || index >= m_items.size())
         return false;
+
+    QLockFile lock(lockFilePath());
+    if (!lockForWrite(lock))
+        return false;
+
     const QString path = m_items.at(index).path;
     Items current = persisted();
     const int at = indexOfPath(current, path);
@@ -75,6 +88,7 @@ bool FavoritesModel::remove(int index)
     current.removeAt(at);
     save(current);
     m_items = current;
+    lock.unlock();
     emit changed();
     return true;
 }
@@ -83,6 +97,11 @@ bool FavoritesModel::move(int from, int to)
 {
     if (from == to || from < 0 || to < 0 || from >= m_items.size() || to >= m_items.size())
         return false;
+
+    QLockFile lock(lockFilePath());
+    if (!lockForWrite(lock))
+        return false;
+
     const QString sourcePath = m_items.at(from).path;
     const QString targetPath = m_items.at(to).path;
     Items current = persisted();
@@ -93,12 +112,17 @@ bool FavoritesModel::move(int from, int to)
     current.move(source, target);
     save(current);
     m_items = current;
+    lock.unlock();
     emit changed();
     return true;
 }
 
 bool FavoritesModel::reorder(const QVector<int> &order)
 {
+    QLockFile lock(lockFilePath());
+    if (!lockForWrite(lock))
+        return false;
+
     if (order.size() != m_items.size())
         return false;
 
@@ -132,6 +156,7 @@ bool FavoritesModel::reorder(const QVector<int> &order)
 
     save(reordered);
     m_items = reordered;
+    lock.unlock();
     emit changed();
     return true;
 }
@@ -139,6 +164,10 @@ bool FavoritesModel::reorder(const QVector<int> &order)
 bool FavoritesModel::setPath(int index, const QString &path)
 {
     if (index < 0 || index >= m_items.size())
+        return false;
+
+    QLockFile lock(lockFilePath());
+    if (!lockForWrite(lock))
         return false;
 
     const QString oldPath = m_items.at(index).path;
@@ -155,6 +184,7 @@ bool FavoritesModel::setPath(int index, const QString &path)
     current[at].path = clean;
     save(current);
     m_items = current;
+    lock.unlock();
     emit changed();
     return true;
 }
@@ -162,6 +192,18 @@ bool FavoritesModel::setPath(int index, const QString &path)
 void FavoritesModel::load()
 {
     m_items = persisted();
+}
+
+QString FavoritesModel::lockFilePath() const
+{
+    return m_settings->fileName() + QStringLiteral(".favorites.lock");
+}
+
+bool FavoritesModel::lockForWrite(QLockFile &lock) const
+{
+    QDir().mkpath(QFileInfo(lock.fileName()).absolutePath());
+    lock.setStaleLockTime(std::chrono::milliseconds(30000));
+    return lock.tryLock(std::chrono::milliseconds(5000));
 }
 
 FavoritesModel::Items FavoritesModel::persisted() const
