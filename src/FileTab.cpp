@@ -1858,6 +1858,11 @@ bool FileTab::eventFilter(QObject *obj, QEvent *event)
             showPlacesContextMenu(m_places->visualItemRect(current).center());
             return true;
         }
+        if (current && current->data(Qt::UserRole).toString() == HomeRoute
+            && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+            goTo(HomeRoute);
+            return true;
+        }
         if (current && current->data(FavoriteIndexRole).isValid()
             && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
             const QString path = current->data(Qt::UserRole).toString();

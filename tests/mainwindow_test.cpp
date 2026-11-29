@@ -461,6 +461,7 @@ class MainWindowTest : public QObject
 
 private slots:
     void homeEntryIsFirstAndUniqueAcrossPresetsAndEdits();
+    void homeEntryOpensWithEnter();
     void homeRouteUpdatesToolbarAndBreadcrumb();
     void newTabAndWindowFromHomeUseRealDirectory();
     void favoritesSyncBetweenHomeSidebarAndTabs();
@@ -3570,6 +3571,25 @@ void MainWindowTest::homeEntryIsFirstAndUniqueAcrossPresetsAndEdits()
     QVERIFY(model->remove(0));
     QVERIFY(model->add(dir.path()));
     QCOMPARE(countHome(), 1);
+}
+
+void MainWindowTest::homeEntryOpensWithEnter()
+{
+    TempConfig config;
+    QTemporaryDir dir;
+    MainWindow w(dir.path());
+    w.show();
+    auto *tab = w.findChild<FileTab *>();
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QCOMPARE(places->item(0)->data(Qt::UserRole).toString(), FileTab::HomeRoute);
+    places->setCurrentItem(places->item(0));
+    QCOMPARE(tab->currentPath(), QDir::cleanPath(dir.path()));
+
+    QTest::keyClick(places, Qt::Key_Return);
+    QApplication::processEvents();
+    QVERIFY2(tab->isHome(), "Enter na entrada Início da lateral não navegou");
+    QCOMPARE(tab->currentPath(), FileTab::HomeRoute);
 }
 
 void MainWindowTest::homeRouteUpdatesToolbarAndBreadcrumb()
