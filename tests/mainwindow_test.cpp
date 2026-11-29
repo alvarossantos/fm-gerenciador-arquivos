@@ -166,7 +166,7 @@ QStringList viewItemNames(QAbstractItemView *view)
 QListView *iconViewOf(FileTab *tab)
 {
     for (QListView *candidate : tab->findChildren<QListView *>())
-        if (candidate->viewMode() == QListView::IconMode)
+        if (candidate->objectName() == QStringLiteral("fileIcons"))
             return candidate;
     return nullptr;
 }

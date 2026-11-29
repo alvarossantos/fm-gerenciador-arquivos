@@ -35,6 +35,7 @@
 #include <QScopeGuard>
 #include <QMenu>
 #include <QPointer>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QStackedWidget>
 #include <QStyle>
@@ -44,6 +45,7 @@
 #include <QTimer>
 #include <QTreeView>
 
+#include "FavoritesModel.h"
 #include "FileTab.h"
 #include "PropertiesDialog.h"
 #include "ThumbnailProxy.h"
@@ -405,6 +407,10 @@ class FileTabTest : public QObject
 private slots:
     void homeRouteIsNavigableAndRecordedInHistory();
     void homeRouteDoesNotDuplicateHistory();
+    void homeFavoritesFollowModelAndCardOpens();
+    void homeAddButtonAddsFavoriteWithHook();
+    void homeLocationsOnlyShowExistingPlaces();
+    void homeRebuildsOnModelMutation();
     void navigationBackForwardUp();
     void thumbnailIsDeliveredForPng();
     void contextMenuCreateCopyPasteRename();
@@ -799,7 +805,7 @@ void FileTabTest::contextMenuTargetOnIcons()
     tab.show();
     QListView *view = nullptr;
     for (QListView *candidate : tab.findChildren<QListView *>())
-        if (candidate->viewMode() == QListView::IconMode) { view = candidate; break; }
+        if (candidate->objectName() == QStringLiteral("fileIcons")) { view = candidate; break; }
     QVERIFY(view);
     QTRY_VERIFY_WITH_TIMEOUT(view->model()->rowCount(view->rootIndex()) > 0, 3000);
     const QModelIndex index = view->model()->index(0, 0, view->rootIndex());
@@ -1862,7 +1868,7 @@ void FileTabTest::refreshRereadsWithoutWatcherAndKeepsHistory()
     QVERIFY(tree);
     QListView *icons = nullptr;
     for (QListView *candidate : tab.findChildren<QListView *>())
-        if (candidate->viewMode() == QListView::IconMode) { icons = candidate; break; }
+        if (candidate->objectName() == QStringLiteral("fileIcons")) { icons = candidate; break; }
     QVERIFY(icons);
     QTRY_VERIFY_WITH_TIMEOUT(tree->rootIndex().isValid(), 3000);
 
@@ -1967,7 +1973,7 @@ void FileTabTest::sortSurvivesRefreshInBothViews()
     QVERIFY(tree);
     QListView *icons = nullptr;
     for (QListView *candidate : tab.findChildren<QListView *>())
-        if (candidate->viewMode() == QListView::IconMode) { icons = candidate; break; }
+        if (candidate->objectName() == QStringLiteral("fileIcons")) { icons = candidate; break; }
     QVERIFY(icons);
 
     // Cada visão é lida por conta própria e comparada com o literal: as duas
@@ -2032,7 +2038,7 @@ void FileTabTest::gridLegendSelectedRowUsesHighlightBackground()
 
     QListView *icons = nullptr;
     for (QListView *view : tab.findChildren<QListView *>())
-        if (view->viewMode() == QListView::IconMode)
+        if (view->objectName() == QStringLiteral("fileIcons"))
             icons = view;
     QVERIFY(icons);
     QTRY_VERIFY_WITH_TIMEOUT(icons->model()->rowCount(icons->rootIndex()) > 0, 3000);
@@ -2095,7 +2101,7 @@ void FileTabTest::gridLegendToggleWithoutHeightChangeRequestsRepaint()
 
     QListView *icons = nullptr;
     for (QListView *view : tab.findChildren<QListView *>())
-        if (view->viewMode() == QListView::IconMode)
+        if (view->objectName() == QStringLiteral("fileIcons"))
             icons = view;
     QVERIFY(icons);
     QTRY_VERIFY_WITH_TIMEOUT(icons->model()->rowCount(icons->rootIndex()) > 0, 3000);
@@ -3247,7 +3253,7 @@ void FileTabTest::zoomChangesIconAndGridSize()
     FileTab tab(dir.path());
     QListView *icons = nullptr;
     for (QListView *view : tab.findChildren<QListView *>())
-        if (view->viewMode() == QListView::IconMode)
+        if (view->objectName() == QStringLiteral("fileIcons"))
             icons = view;
     QVERIFY(icons);
 
@@ -3293,7 +3299,7 @@ void FileTabTest::gridLegendsReserveCellHeightAtBothZooms()
 
     QListView *icons = nullptr;
     for (QListView *view : tab.findChildren<QListView *>())
-        if (view->viewMode() == QListView::IconMode)
+        if (view->objectName() == QStringLiteral("fileIcons"))
             icons = view;
     QVERIFY(icons);
     QTRY_VERIFY_WITH_TIMEOUT(icons->model()->rowCount(icons->rootIndex()) > 0, 3000);
@@ -3342,7 +3348,7 @@ void FileTabTest::viewRefinementsAreApplied()
 
     QListView *icons = nullptr;
     for (QListView *view : tab.findChildren<QListView *>())
-        if (view->viewMode() == QListView::IconMode)
+        if (view->objectName() == QStringLiteral("fileIcons"))
             icons = view;
     QVERIFY(icons);
     QCOMPARE(icons->spacing(), 8);
@@ -3366,7 +3372,7 @@ void FileTabTest::zoomResetRestoresInitialSizes()
     QVERIFY(tree);
     QListView *icons = nullptr;
     for (QListView *view : tab.findChildren<QListView *>())
-        if (view->viewMode() == QListView::IconMode)
+        if (view->objectName() == QStringLiteral("fileIcons"))
             icons = view;
     QVERIFY(icons);
 
@@ -3431,7 +3437,7 @@ void FileTabTest::presetChangesIconAndColumns()
     QVERIFY(tree);
     QListView *icons = nullptr;
     for (QListView *view : tab.findChildren<QListView *>())
-        if (view->viewMode() == QListView::IconMode)
+        if (view->objectName() == QStringLiteral("fileIcons"))
             icons = view;
     QVERIFY(icons);
 
@@ -3693,6 +3699,103 @@ void FileTabTest::homeRouteDoesNotDuplicateHistory()
     QVERIFY(tab.canGoBack());
     tab.back();
     QCOMPARE(tab.currentPath(), QDir::cleanPath(dir.path()));
+}
+
+void FileTabTest::homeFavoritesFollowModelAndCardOpens()
+{
+    QTemporaryDir dir;
+    QTemporaryDir configDir;
+    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
+                     QSettings::IniFormat);
+    FavoritesModel model(&config);
+    const QString good = QDir(dir.path()).filePath(QStringLiteral("bom"));
+    const QString missing = QDir(dir.path()).filePath(QStringLiteral("sumido"));
+    QVERIFY(QDir().mkpath(good));
+    QVERIFY(model.add(good, QStringLiteral("Bom")));
+    QVERIFY(model.add(missing, QStringLiteral("Sumido")));
+
+    FileTab tab(dir.path());
+    tab.setFavorites(&model);
+    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
+    QVERIFY(grid);
+    QCOMPARE(grid->count(), 2);
+    QCOMPARE(grid->item(0)->text(), QStringLiteral("Bom"));
+    QCOMPARE(grid->item(0)->data(Qt::UserRole).toString(), good);
+    QCOMPARE(grid->item(0)->data(FileTab::FavoriteIndexRole).toInt(), 0);
+    QVERIFY(grid->item(1)->toolTip().startsWith(QStringLiteral("Caminho indisponível:")));
+
+    emit grid->itemClicked(grid->item(0));
+    QCOMPARE(tab.currentPath(), good);
+    const QString before = tab.currentPath();
+    emit grid->itemClicked(grid->item(1));
+    QCOMPARE(tab.currentPath(), before);
+}
+
+void FileTabTest::homeAddButtonAddsFavoriteWithHook()
+{
+    QTemporaryDir dir;
+    QTemporaryDir configDir;
+    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
+                     QSettings::IniFormat);
+    FavoritesModel model(&config);
+    const QString target = QDir(dir.path()).filePath(QStringLiteral("novo"));
+    QVERIFY(QDir().mkpath(target));
+    setFixPathDialogHookForTests([target](const QString &) { return target; });
+    QScopeGuard restore([] { setFixPathDialogHookForTests({}); });
+
+    FileTab tab(dir.path());
+    tab.setFavorites(&model);
+    QVERIFY(tab.goTo(FileTab::HomeRoute));
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    auto *add = tab.findChild<QPushButton *>(QStringLiteral("homeAddFavorite"));
+    QVERIFY(add);
+    QVERIFY(add->isVisible());
+    add->click();
+    QCOMPARE(model.count(), 1);
+    QCOMPARE(model.items().at(0).path, target);
+}
+
+void FileTabTest::homeLocationsOnlyShowExistingPlaces()
+{
+    QTemporaryDir dir;
+    const QString ok = QDir(dir.path()).filePath(QStringLiteral("ok"));
+    const QString missing = QDir(dir.path()).filePath(QStringLiteral("nao"));
+    QVERIFY(QDir().mkpath(ok));
+    setPlacesForTests({ok, missing});
+    QScopeGuard restore([] { setPlacesForTests({}); });
+
+    FileTab tab(ok);
+    auto *chips = tab.findChild<QListWidget *>(QStringLiteral("homeLocations"));
+    QVERIFY(chips);
+    QCOMPARE(chips->count(), 1);
+    QCOMPARE(chips->item(0)->data(Qt::UserRole).toString(), ok);
+    emit chips->itemClicked(chips->item(0));
+    QCOMPARE(tab.currentPath(), ok);
+}
+
+void FileTabTest::homeRebuildsOnModelMutation()
+{
+    QTemporaryDir dir;
+    QTemporaryDir configDir;
+    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
+                     QSettings::IniFormat);
+    FavoritesModel model(&config);
+    const QString a = QDir(dir.path()).filePath(QStringLiteral("a"));
+    const QString b = QDir(dir.path()).filePath(QStringLiteral("b"));
+    QVERIFY(QDir().mkpath(a));
+    QVERIFY(QDir().mkpath(b));
+    FileTab tab(dir.path());
+    tab.setFavorites(&model);
+    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
+    QVERIFY(grid);
+    QVERIFY(model.add(a));
+    QVERIFY(model.add(b));
+    QCOMPARE(grid->count(), 2);
+    QVERIFY(model.move(1, 0));
+    QCOMPARE(grid->item(0)->data(Qt::UserRole).toString(), b);
+    QVERIFY(model.remove(0));
+    QCOMPARE(grid->count(), 1);
 }
 
 QTEST_MAIN(FileTabTest)

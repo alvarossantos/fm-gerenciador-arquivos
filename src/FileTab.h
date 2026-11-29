@@ -25,6 +25,7 @@ class QPoint;
 class QMenu;
 class QProcess;
 class QProgressDialog;
+class QPushButton;
 class QStackedWidget;
 class QTreeView;
 class DensityDelegate;
@@ -121,6 +122,7 @@ protected:
 
 private slots:
     void rebuildPlaces();
+    void rebuildHome();
     void toggleFavoritesSection();
     void showPlacesContextMenu(const QPoint &pos);
     void applyFavoriteOrder();
@@ -140,6 +142,8 @@ private:
     void onSelectionChanged();
     void updatePreview();
     void updatePlacesSelection();
+    void addHomeFavorite();
+    void applyHomeFavoriteOrder();
 
     void copyToClipboard(bool cut, const QStringList &paths);
     void paste();
@@ -171,6 +175,9 @@ private:
     QListView *m_icons;
     QStackedWidget *m_stack;
     QWidget *m_homePage = nullptr;
+    QListWidget *m_homeFavorites = nullptr;
+    QPushButton *m_homeAddFavorite = nullptr;
+    QListWidget *m_homeLocations = nullptr;
     QListWidget *m_places;
     QWidget *m_previewPanel;
     QLabel *m_previewImage;
@@ -206,4 +213,5 @@ private:
     FavoritesModel *m_favorites = nullptr;
     bool m_favoritesCollapsed = false;
     bool m_rebuilding = false;
+    bool m_rebuildingHome = false;
 };
