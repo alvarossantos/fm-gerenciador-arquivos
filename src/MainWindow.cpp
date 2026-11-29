@@ -437,7 +437,7 @@ FileTab *MainWindow::addTab(const QString &path)
     tab->setShowHidden(m_hiddenAct->isChecked());
     tab->setPreviewVisible(m_previewAct->isChecked());
 
-    const int idx = m_tabs->addTab(tab, QDir(path).dirName());
+    const int idx = m_tabs->addTab(tab, tab->isHome() ? tr("Início") : QDir(path).dirName());
     m_tabs->setCurrentIndex(idx);
 
     connect(tab, &FileTab::customizeRequested, this, &MainWindow::openCustomizeDialog);

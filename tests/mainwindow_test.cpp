@@ -463,6 +463,7 @@ private slots:
     void homeEntryIsFirstAndUniqueAcrossPresetsAndEdits();
     void homeEntryOpensWithEnter();
     void homeRouteUpdatesToolbarAndBreadcrumb();
+    void directHomeRouteUsesRealDirectoryAndTitle();
     void newTabAndWindowFromHomeUseRealDirectory();
     void favoritesSyncBetweenHomeSidebarAndTabs();
     void upActionIsDisabledOnHome();
@@ -3612,6 +3613,25 @@ void MainWindowTest::homeRouteUpdatesToolbarAndBreadcrumb()
     QVERIFY(!qobject_cast<FileTab *>(w.findChild<QTabWidget *>()->currentWidget())->isHome());
     findAction(&w, QStringLiteral("Avançar"))->trigger();
     QVERIFY(qobject_cast<FileTab *>(w.findChild<QTabWidget *>()->currentWidget())->isHome());
+}
+
+void MainWindowTest::directHomeRouteUsesRealDirectoryAndTitle()
+{
+    TempConfig config;
+    MainWindow w(FileTab::HomeRoute);
+    w.show();
+    auto *tabs = w.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    QCOMPARE(tabs->tabText(0), QStringLiteral("Início"));
+    auto *tab = qobject_cast<FileTab *>(tabs->widget(0));
+    QVERIFY(tab);
+    QVERIFY(tab->isHome());
+    QCOMPARE(tab->currentDirectory(), QDir::homePath());
+
+    QSignalSpy windows(&w, &MainWindow::newWindowRequested);
+    findAction(&w, QStringLiteral("Nova janela"))->trigger();
+    QCOMPARE(windows.count(), 1);
+    QCOMPARE(windows.at(0).at(0).toStringList().first(), QDir::homePath());
 }
 
 void MainWindowTest::newTabAndWindowFromHomeUseRealDirectory()

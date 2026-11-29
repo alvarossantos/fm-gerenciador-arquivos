@@ -907,7 +907,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_f2Shortcut = sc(QKeySequence(Qt::Key_F2),
                       [this] { renameCurrent(pathOf(currentView()->currentIndex())); });
 
-    m_realPath = QDir::cleanPath(startPath);
+    m_realPath = startPath == HomeRoute ? QDir::homePath() : QDir::cleanPath(startPath);
     goTo(startPath);
 }
 
