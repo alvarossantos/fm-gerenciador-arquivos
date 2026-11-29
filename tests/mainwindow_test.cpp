@@ -468,6 +468,7 @@ private slots:
     void favoritesSyncBetweenHomeSidebarAndTabs();
     void upActionIsDisabledOnHome();
     void homeWidgetsInheritActivePalette();
+    void homePageHidesPreviewPanel();
     void placesHighlightFollowsGoToBackForward();
     void placesHighlightUsesAncestorRules();
     void placesHighlightRejectsPrefixCollision();
@@ -596,6 +597,24 @@ void MainWindowTest::viewModeSwitchesBothWaysFromToolbarAndContextMenu()
     verifyMode(false);
     switchFromContextMenu(QStringLiteral("Grade de ícones"));
     verifyMode(true);
+}
+
+void MainWindowTest::homePageHidesPreviewPanel()
+{
+    TempConfig config;
+    QTemporaryDir dir;
+    MainWindow w(dir.path());
+    w.show();
+    auto *tab = w.findChild<FileTab *>();
+    auto *panel = tab->findChild<QWidget *>(QStringLiteral("previewPanel"));
+    QVERIFY(panel);
+
+    w.applyUiPreferences(defaultUiPreferences(UiPreset::Advanced));
+    QVERIFY2(panel->isVisible(), "prévia da Avançada não está visível na pasta real");
+    tab->goTo(FileTab::HomeRoute);
+    QVERIFY2(!panel->isVisible(), "prévia vazia permanece visível na página Início");
+    tab->goTo(QDir::cleanPath(dir.path()));
+    QVERIFY2(panel->isVisible(), "prévia não voltou ao sair do Início");
 }
 
 void MainWindowTest::placesHighlightFollowsGoToBackForward()

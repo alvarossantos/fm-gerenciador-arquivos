@@ -1030,6 +1030,7 @@ bool FileTab::goTo(const QString &path, bool addHistory)
     }
 
     m_path = abs;
+    setPreviewVisible(m_previewWanted);
     const auto enableFileShortcuts = [this](bool enabled) {
         if (m_deleteShortcut)
             m_deleteShortcut->setEnabled(enabled);
@@ -1481,7 +1482,8 @@ void FileTab::setGridLegends(bool size, bool date)
 
 void FileTab::setPreviewVisible(bool visible)
 {
-    m_previewPanel->setVisible(visible);
+    m_previewWanted = visible;
+    m_previewPanel->setVisible(visible && !isHome());
     updatePreview();
 }
 

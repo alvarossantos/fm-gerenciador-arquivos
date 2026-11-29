@@ -217,6 +217,7 @@ private:
     DensityDelegate *m_densityDelegate = nullptr;
     GridLegendDelegate *m_gridLegendDelegate = nullptr;
     UiPreferences m_ui;
+    bool m_previewWanted = false;
     FavoritesModel *m_favorites = nullptr;
     bool m_favoritesCollapsed = false;
     bool m_rebuilding = false;
