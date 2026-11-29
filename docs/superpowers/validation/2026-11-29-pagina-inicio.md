@@ -17,6 +17,8 @@ Qt 6.12, build nativo (sem container).
 | Revisão do PR #25 — Release | `cmake --build build-release -j4 && ctest --test-dir build-release -V` | ✅ 0 warnings, 8/8 (12,85 s) |
 | Hit box dos cartões — Debug | `cmake --build build-debug -j4 && ctest --test-dir build-debug` | ✅ 0 warnings, 8/8 (13,26 s); 93 casos em `filetab_test` |
 | Hit box dos cartões — Release | `cmake --build build-release -j4 && ctest --test-dir build-release` | ✅ 0 warnings, 8/8 (12,68 s) |
+| Reordenação e persistência — Debug | `cmake --build build-debug -j4 && ctest --test-dir build-debug` | ✅ 0 warnings, 8/8 (13,64 s); 94 casos em `filetab_test` |
+| Reordenação e persistência — Release | `cmake --build build-release -j4 && ctest --test-dir build-release` | ✅ 0 warnings, 8/8 (12,41 s) |
 
 O teste `homeWidgetsInheritActivePalette` foi escrito primeiro e confirmado
 vermelho antes de `src/ThemeManager.cpp` ganhar o seletor
@@ -40,6 +42,11 @@ Critério do plano: descartar a 1ª rodada, mediana das 6 restantes ≤ 180 ms.
 | Após correções da revisão (load 1,01) | 230, 208, 199, 200, 203, 237, 208 | **205,5 ms** |
 | Após correção da hit box (1ª série) | 200, 196, 219, 164, 114, 114, 112 | **139 ms** |
 | Após correção da hit box (confirmação, load 2,53) | 209, 199, 211, 209, 195, 197, 204 | **201,5 ms** |
+| Final, série 1 (load 1,14) | 247, 202, 219, 218, 222, 142, 128 | **210 ms** |
+| Final, série 2 (load 1,14) | 132, 119, 129, 122, 124, 120, 124 | **123 ms** |
+| Final, série 3 (load 1,14) | 127, 120, 127, 121, 120, 127, 134 | **124 ms** |
+| Final, série 4 (load 1,42) | 208, 212, 201, 227, 214, 230, 159 | **213 ms** |
+| Final, série 5 (load 1,63) | 114, 127, 125, 116, 121, 121, 125 | **123 ms** |
 
 Comparação pareada e alternada (mesma máquina, ordem base/head alternada a
 cada par; descartada a 1ª rodada de cada binário):
@@ -61,14 +68,15 @@ A série isolada seguinte voltou a **202 ms**. Durante as medições o load
 variou de 2,67 para 0,83 e o governor é `powersave`; a faixa observada para o
 mesmo binário foi 110–221 ms.
 
-**Veredito:** o critério ≤ 180 ms não é reproduzível nesta sessão — a mesma
-mediana do HEAD oscilou entre 139 ms e 213,5 ms (a série de 139 ms teve três
-rodadas em 110–114 ms, seguidas por 195–219 ms na confirmação). O baseline da
-própria máquina está em 199–201 ms, e a comparação pareado não mostra regressão
-atribuível à mudança (que é apenas uma regra QSS, aplicada uma vez na
-inicialização). Registro **exceção documentada**: sem evidência de regressão,
-mas sem aprovação limpa do gate de 180 ms. Novas medições devem rodar em
-sessão sem Electron/shell ativos antes de fechar o critério de performance.
+**Veredito:** o critério ≤ 180 ms não é reproduzível nesta sessão — a mediana
+do HEAD oscilou entre 123 ms e 213,5 ms. Nas cinco séries finais, três ficaram
+em 123–124 ms e duas em 210–213 ms, com load parecido (1,14–1,63); o governor
+é `powersave`. O baseline da própria máquina está em 199–201 ms, e a comparação
+pareado não mostra regressão atribuível à mudança (apenas uma regra QSS
+aplicada uma vez na inicialização). Registro **exceção documentada**: sem
+evidência de regressão, mas sem aprovação limpa do gate de 180 ms. Novas
+medições devem rodar em sessão sem Electron/shell ativos antes de fechar o
+critério de performance.
 
 ## Correções da revisão do PR #25
 
@@ -99,10 +107,24 @@ Dois testes RED escritos antes da correção:
 | `homeFavoriteReorderStartsOnlyFromHandle` | `favoriteDragHandleAt(grid, handle)` falso | grade trocada de `QListWidget` para `FavoritesListWidget`, o mesmo tipo da lateral que registra `m_dragFromHandle` na pressão e só chama `startDrag()` a partir da alça |
 
 O teste de reordenação valida a alça (`favoriteDragHandleAt` verdadeiro nela,
-falso no rótulo) e a propagação para `FavoritesModel` via `rowsMoved`. O gesto
-completo de `QDrag` não completa o drop com eventos sintéticos neste compositor
-Umbriel/Wayland — por isso a reordenação é exercitada pelo sinal do modelo,
-como em `mainwindow_test.cpp:3290`.
+falso no rótulo) e a propagação para `FavoritesModel` via `rowsMoved`.
+
+`homeFavoriteDragReordersAndPersists` estende a cobertura: arrasta A pela alça
+para depois de C, confirma a nova ordem em `homeFavorites`, na lateral
+(`places`) e em um `FavoritesModel` reaberto com o mesmo `QSettings` — ou seja,
+persistência após reabrir o app.
+
+**Limitação do gesto de ponteiro:** o `QDrag` não completa o drop com
+`QTest::mousePress/move/release`, nem com `QT_QPA_PLATFORM=wayland`, nem com
+`ydotool` sobre o compositor Umbriel. Os testes rodam com
+`QT_QPA_PLATFORM=offscreen` (`CMakeLists.txt:55`), onde
+`QDragManager::drag()` não tem transporte; `QTest` injeta via `notify` e
+`QDropEvent` sintético é descartado. Com eventos nativos, `ydotool` não entrega
+ao compositor nesta sessão. Por isso a reordenação é exercitada pelo mesmo
+caminho interno que `QAbstractItemView::dropEvent` executa no `InternalMove`
+(mover o item e emitir `rowsMoved`), como em `mainwindow_test.cpp:3290`. O
+gesto visual pela alça segue sem automação; a checagem da alça cobre a
+regressão relatada.
 
 CTest externo 7/8: único erro é `QVERIFY(createUnixSocket(socketPath))` em
 `tests/operations_test.cpp:783` (`bind()` → `EPERM`), já registrado como
