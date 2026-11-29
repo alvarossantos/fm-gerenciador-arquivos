@@ -15,6 +15,8 @@ Qt 6.12, build nativo (sem container).
 | Teste da paleta | `ctest --test-dir build-debug -R mainwindow_test -V` | ✅ `homeWidgetsInheritActivePalette` verde após o qss |
 | Revisão do PR #25 — Debug | `ctest --test-dir build-debug -V` | ✅ 8/8 (73 casos em `mainwindow_test`) |
 | Revisão do PR #25 — Release | `cmake --build build-release -j4 && ctest --test-dir build-release -V` | ✅ 0 warnings, 8/8 (12,85 s) |
+| Hit box dos cartões — Debug | `cmake --build build-debug -j4 && ctest --test-dir build-debug` | ✅ 0 warnings, 8/8 (13,26 s); 93 casos em `filetab_test` |
+| Hit box dos cartões — Release | `cmake --build build-release -j4 && ctest --test-dir build-release` | ✅ 0 warnings, 8/8 (12,68 s) |
 
 O teste `homeWidgetsInheritActivePalette` foi escrito primeiro e confirmado
 vermelho antes de `src/ThemeManager.cpp` ganhar o seletor
@@ -36,6 +38,8 @@ Critério do plano: descartar a 1ª rodada, mediana das 6 restantes ≤ 180 ms.
 | Baseline `main@66ee5f6` (repo principal) | 195, 198, 177, 208, 191, 210, 205 | **201,5 ms** |
 | Baseline `origin/main@688e580` (worktree limpo) | 418, 197, 202, 199, 194, 202, 200 | **199,5 ms** |
 | Após correções da revisão (load 1,01) | 230, 208, 199, 200, 203, 237, 208 | **205,5 ms** |
+| Após correção da hit box (1ª série) | 200, 196, 219, 164, 114, 114, 112 | **139 ms** |
+| Após correção da hit box (confirmação, load 2,53) | 209, 199, 211, 209, 195, 197, 204 | **201,5 ms** |
 
 Comparação pareada e alternada (mesma máquina, ordem base/head alternada a
 cada par; descartada a 1ª rodada de cada binário):
@@ -58,8 +62,9 @@ variou de 2,67 para 0,83 e o governor é `powersave`; a faixa observada para o
 mesmo binário foi 110–221 ms.
 
 **Veredito:** o critério ≤ 180 ms não é reproduzível nesta sessão — a mesma
-mediana do HEAD oscilou entre 162,5 ms e 213,5 ms. O baseline da própria
-máquina está em 199–201 ms, e a comparação pareado não mostra regressão
+mediana do HEAD oscilou entre 139 ms e 213,5 ms (a série de 139 ms teve três
+rodadas em 110–114 ms, seguidas por 195–219 ms na confirmação). O baseline da
+própria máquina está em 199–201 ms, e a comparação pareado não mostra regressão
 atribuível à mudança (que é apenas uma regra QSS, aplicada uma vez na
 inicialização). Registro **exceção documentada**: sem evidência de regressão,
 mas sem aprovação limpa do gate de 180 ms. Novas medições devem rodar em
@@ -75,6 +80,29 @@ Quatro pontos levantados na revisão, cada um com teste RED antes da correção:
 | `directHomeRouteUsesRealDirectoryAndTitle` | aba `inicio`, `currentDirectory() == fm:/inicio`, Nova janela com rota inválida | `m_realPath` inicializa com `QDir::homePath()` na rota virtual (`FileTab.cpp:910`); `addTab` rotula `Início` (`MainWindow.cpp:440`) |
 | `homePageHidesPreviewPanel` | prévia vazia da Avançada ocupava a página Início | `m_previewWanted` preserva a preferência e `goTo` reaplica `setPreviewVisible` fora do Início (`FileTab.cpp:1033`, `FileTab.h:220`) |
 | Rótulos dos cartões (visual) | `opt.rect` de 63–90 px, `decorationSize` 48 px → área de texto com largura negativa; grade parecia vazia | delegate usa a célula do `QListView` (`visualRect` + `gridSize`) e `SE_ItemViewItemDecoration`; `gridSize` 180×100 (`FileTab.cpp:518`, `:723`) |
+
+### Segunda rodada da revisão — hit box dos cartões
+
+Medição direta em `homeTabFocusOrderReachesAddButtonAndLocations` mostrou
+`visualRect` de 150×46 contra `gridSize` 180×100: o delegate pintava uma
+célula de 180 px sobre um item de 150 px. `QListWidget::indexAt()` usa a
+geometria do item, não a área pintada — por isso o clique no rótulo
+(`x≈88`, `y≈62`) não selecionava o cartão, enquanto o clique no ícone
+(`x≈88`, `y≈22`) funcionava. A alça era desenhada sem restringir o início do
+arraste: qualquer ponto do cartão disparava `startDrag()`.
+
+Dois testes RED escritos antes da correção:
+
+| Teste | Falha antes | Correção |
+|---|---|---|
+| `homeFavoriteLabelClickOpensPath` | `grid->indexAt(label)` inválido no rótulo do cartão | `sizeHint()` devolve a `gridSize` da view (180×100); `paint()` usa `opt.rect`, que agora coincide com a área interativa |
+| `homeFavoriteReorderStartsOnlyFromHandle` | `favoriteDragHandleAt(grid, handle)` falso | grade trocada de `QListWidget` para `FavoritesListWidget`, o mesmo tipo da lateral que registra `m_dragFromHandle` na pressão e só chama `startDrag()` a partir da alça |
+
+O teste de reordenação valida a alça (`favoriteDragHandleAt` verdadeiro nela,
+falso no rótulo) e a propagação para `FavoritesModel` via `rowsMoved`. O gesto
+completo de `QDrag` não completa o drop com eventos sintéticos neste compositor
+Umbriel/Wayland — por isso a reordenação é exercitada pelo sinal do modelo,
+como em `mainwindow_test.cpp:3290`.
 
 CTest externo 7/8: único erro é `QVERIFY(createUnixSocket(socketPath))` em
 `tests/operations_test.cpp:783` (`bind()` → `EPERM`), já registrado como
