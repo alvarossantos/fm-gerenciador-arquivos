@@ -21,6 +21,7 @@ add_executable(fm
   src/FileOperations.cpp
   src/OperationsManager.cpp
   src/OperationsPanel.cpp
+  src/FavoritesModel.cpp
 )
 target_link_libraries(fm PRIVATE Qt6::Widgets)
 target_compile_options(fm PRIVATE -Wall -Wextra)
@@ -36,6 +37,11 @@ install(TARGETS fm RUNTIME DESTINATION bin)
 include(CTest)
 if(BUILD_TESTING)
   find_package(Qt6 REQUIRED COMPONENTS Test)
+  add_executable(favorites_test tests/favorites_test.cpp src/FavoritesModel.cpp)
+  target_include_directories(favorites_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(favorites_test PRIVATE Qt6::Widgets Qt6::Test)
+  add_test(NAME favorites_test COMMAND favorites_test)
+  set_tests_properties(favorites_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   add_executable(theme_manager_test tests/theme_manager_test.cpp src/ThemeManager.cpp)
   target_include_directories(theme_manager_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(theme_manager_test PRIVATE Qt6::Widgets Qt6::Test)
