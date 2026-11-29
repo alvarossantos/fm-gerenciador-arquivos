@@ -462,6 +462,35 @@ bool verifySourceUnchanged(const QString &source, const SourceSnapshot &expected
     return true;
 }
 
+QHash<QString, ExpectedTreeEntry> expectedTreeEntries(const SourceSnapshot &snapshot)
+{
+    QHash<QString, ExpectedTreeEntry> out;
+    for (const EntrySnapshot &entry : snapshot.entries) {
+        ExpectedTreeEntry &item = out[entry.relative];
+        item.type = int(entry.type);
+        item.digest = entry.digest;
+        item.linkText = entry.linkText;
+    }
+    return out;
+}
+
+bool preparedTreeMatches(const QHash<QString, ExpectedTreeEntry> &expected,
+                         const QHash<QString, ExpectedTreeEntry> &prepared)
+{
+    if (expected.size() != prepared.size())
+        return false;
+    for (auto it = expected.constBegin(); it != expected.constEnd(); ++it) {
+        const auto found = prepared.constFind(it.key());
+        if (found == prepared.constEnd() || found.value().type != it.value().type)
+            return false;
+        if (it.value().type == S_IFREG && found.value().digest != it.value().digest)
+            return false;
+        if (it.value().type == S_IFLNK && found.value().linkText != it.value().linkText)
+            return false;
+    }
+    return true;
+}
+
 bool removeTree(const QString &path, bool *removedAny = nullptr)
 {
     const QFileInfo fi(path);
@@ -608,6 +637,10 @@ struct CopyContext {
     // Digest esperado dos bytes copiados, indexado pelo caminho absoluto da origem.
     // Preenchido apenas em movimentações EXDEV, a partir do snapshot inicial.
     QHash<QString, QByteArray> expectedCopiedDigests;
+    // Árvore completa esperada (caminho relativo -> tipo/digest/texto do link) e a
+    // raiz de origem, usados para conferir o staging antes de publicar uma pasta.
+    const QHash<QString, ExpectedTreeEntry> *expectedTree = nullptr;
+    QString sourceRoot;
     QVector<PendingDir> dirs;
     int depth = 0;
     QString warnings;
@@ -753,6 +786,16 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
                 // Timestamps de diretório não são preservados (decisão explícita da spec).
             }
             ctx.dirs.clear();
+        }
+        if (isRootDir && ctx.expectedTree) {
+            SourceSnapshot prepared;
+            QString treeError;
+            if (!collectSnapshot(tempPath, QString(), prepared, &treeError)
+                || !preparedTreeMatches(*ctx.expectedTree, expectedTreeEntries(prepared))) {
+                r.status = FileOps::Status::Failed;
+                r.detail = kChangedMessage;
+                return r;
+            }
         }
     } else {
         QFile in(source);
@@ -1040,7 +1083,7 @@ void BatchWorker::run()
 
 FileOps::Result BatchWorker::copyFileItem(const QString &source, const QString &destination,
                                           qint64 &doneBytes, qint64 totalBytes, bool keepBothChosen,
-                                          const QHash<QString, QByteArray> *expectedDigests)
+                                          const ExpectedSource *expected)
 {
     // Recusar antes de resolveConflict() e antes de qualquer temporário, inclusive com destino via link.
     const QString containment = containmentError(source, destination, true);
@@ -1075,8 +1118,17 @@ FileOps::Result BatchWorker::copyFileItem(const QString &source, const QString &
 
     CollisionState collision{resolution.keepBoth, false, false};
     CopyContext ctx;
-    if (expectedDigests)
-        ctx.expectedCopiedDigests = *expectedDigests;
+    if (expected) {
+        ctx.expectedTree = &expected->entries;
+        ctx.sourceRoot = expected->root;
+        for (auto it = expected->entries.constBegin(); it != expected->entries.constEnd(); ++it) {
+            if (it.value().type != S_IFREG)
+                continue;
+            const QString path = it.key().isEmpty() ? expected->root
+                                                    : QDir(expected->root).filePath(it.key());
+            ctx.expectedCopiedDigests.insert(path, it.value().digest);
+        }
+    }
     ctx.canceled = [this] { return isCanceled(); };
     ctx.addBytes = [this, &doneBytes, totalBytes](qint64 n) {
         doneBytes += n;
@@ -1237,16 +1289,12 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
             return r;
         }
 
-        QHash<QString, QByteArray> expectedDigests;
-        for (const EntrySnapshot &entry : snapshot.entries) {
-            if (entry.type != S_IFREG)
-                continue;
-            const QString path = entry.relative.isEmpty() ? source : QDir(source).filePath(entry.relative);
-            expectedDigests.insert(path, entry.digest);
-        }
+        ExpectedSource expected;
+        expected.root = source;
+        expected.entries = expectedTreeEntries(snapshot);
 
         FileOps::Result copyRes = copyFileItem(source, target, doneBytes, totalBytes,
-                                               collision.keepBoth, &expectedDigests);
+                                               collision.keepBoth, &expected);
         if (copyRes.status != FileOps::Status::Done) {
             copyRes.source = source;
             return copyRes;

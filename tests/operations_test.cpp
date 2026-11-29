@@ -194,6 +194,8 @@ private slots:
     void publishedDirectoryChmodUsesDescriptorNotPath();
     void copiedBytesDivergenceBeforePublishPreservesSource();
     void copiedBytesDivergenceInsideDirectoryPreservesSource();
+    void missingSnapshotEntryDuringCopyAbortsBeforePublish();
+    void extraEntryDuringCopyAbortsBeforePublish();
     void removalFailureAfterPublishReportsExactMessage();
     void samePathMoveIsNoOpAndFolderIntoItselfIsRejected();
     void readOnlyFolderCollisionRemovesStagingWithoutTouchingDestination();
@@ -1323,6 +1325,142 @@ void OperationsTest::publishedDirectoryChmodUsesDescriptorNotPath()
 
     ::chmod(QFile::encodeName(movedAway).constData(), 0700);
     ::chmod(QFile::encodeName(impostor).constData(), 0700);
+}
+
+void OperationsTest::extraEntryDuringCopyAbortsBeforePublish()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("tree"));
+    QVERIFY(QDir().mkpath(srcDir));
+    const QString bigFile = srcDir + QStringLiteral("/big.bin");
+    const QString extraFile = srcDir + QStringLiteral("/extra.bin");
+    QVERIFY(writePayload(bigFile, QByteArray(2 * 1024 * 1024 + 9, 'A')));
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    bool addedBeforeListing = false;
+    setEntryCopyHookForTests([&] {
+        if (addedBeforeListing)
+            return;
+        if (writePayload(extraFile, QByteArray("acrescentada")))
+            addedBeforeListing = true;
+    });
+    const auto resetEntry = qScopeGuard([] { setEntryCopyHookForTests({}); });
+
+    bool restored = false;
+    setVerifySourceHookForTests([&](const QString &) {
+        if (!QFile::remove(extraFile))
+            return false;
+        restored = true;
+        return true; // origem "íntegra": a entrada sobrou na árvore preparada
+    });
+    const auto resetVerify = qScopeGuard([] { setVerifySourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(73, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QVERIFY2(addedBeforeListing, "a entrada nao entrou antes da listagem");
+    QVERIFY(!restored); // abortou antes da verificacao pos-publicacao
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QCOMPARE(results.at(0).detail, QStringLiteral("Origem alterada durante a cópia"));
+    QVERIFY(QFileInfo::exists(srcDir));
+    QVERIFY(QFileInfo::exists(bigFile));
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("tree"))));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::missingSnapshotEntryDuringCopyAbortsBeforePublish()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("tree"));
+    QVERIFY(QDir().mkpath(srcDir));
+    const QString bigFile = srcDir + QStringLiteral("/big.bin");
+    const QString lateFile = srcDir + QStringLiteral("/late.bin");
+    const QString heldFile = srcRoot.filePath(QStringLiteral("held.bin"));
+    const QByteArray big(2 * 1024 * 1024 + 17, 'A');
+    const QByteArray late("chegou-antes");
+    QVERIFY(writePayload(bigFile, big));
+    QVERIFY(writePayload(lateFile, late));
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    bool removedDuringCopy = false;
+    setEntryCopyHookForTests([&] {
+        if (removedDuringCopy)
+            return;
+        if (QFile::rename(lateFile, heldFile))
+            removedDuringCopy = true;
+    });
+    const auto resetChunks = qScopeGuard([] { setEntryCopyHookForTests({}); });
+
+    bool restored = false;
+    setVerifySourceHookForTests([&](const QString &) {
+        if (!QFile::rename(heldFile, lateFile)) // mesmo inode, conteúdo e mtime
+            return false;
+        restored = true;
+        return true; // origem "íntegra": a entrada faltou na árvore preparada
+    });
+    const auto resetVerify = qScopeGuard([] { setVerifySourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(72, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QVERIFY2(removedDuringCopy, "a entrada nao saiu durante a copia");
+    QVERIFY(!restored); // abortou antes da verificacao pos-publicacao
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QCOMPARE(results.at(0).detail, QStringLiteral("Origem alterada durante a cópia"));
+    QVERIFY(QFileInfo::exists(srcDir));
+    QVERIFY(QFileInfo::exists(bigFile));
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("tree"))));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
 }
 
 void OperationsTest::copiedBytesDivergenceBeforePublishPreservesSource()

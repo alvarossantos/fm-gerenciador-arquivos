@@ -82,6 +82,35 @@ não seria honesto se nada tivesse sido publicado.
   nenhum destino publicado e nenhum resíduo `.fm-op-*`. O caso em pasta usa
   `tree/sub/file.bin` para cobrir profundidade ≥ 2 na composição da chave.
 
+## Rodada de feedback do PR #23 (HEAD de partida `86809c1`)
+
+**Bloqueio de perda de dados — corrigido com TDD.** O digest acrescentado na
+rodada anterior garantia que cada arquivo **encontrado** durante a cópia fosse
+gravado fielmente, mas não garantia que **todas as entradas do snapshot** tivessem
+sido encontradas. Se um arquivo saía da pasta depois do snapshot e voltava antes
+da verificação da origem, os dois estados batiam, o worker retornava `Done` e a
+origem era removida — o arquivo ficava ausente na origem e no destino.
+
+`copyEntry()` agora compara a árvore efetivamente preparada no staging com o
+snapshot completo **antes de publicar a pasta**. A comparação usa caminho
+relativo, tipo, digest SHA-256 de arquivo regular e texto de `readlink()`;
+device, inode, modo, tamanho e `mtime` não entram nela (o staging está em outra
+unidade e o `mtime` de diretório muda ao montar a árvore). Entrada faltante ou
+acrescentada, divergência de digest ou de texto de link abortam com
+`FileOps::Status::Failed` e detail exato `Origem alterada durante a cópia` —
+nada é publicado e a origem permanece.
+
+- `missingSnapshotEntryDuringCopyAbortsBeforePublish` reproduz o caso do
+  feedback: entrada é movida para fora da pasta antes da listagem de filhos
+  (mesmo inode) e volta no hook de verificação. RED: `Done` (0). GREEN: `Failed`,
+  origem preservada, nenhum destino publicado.
+- `extraEntryDuringCopyAbortsBeforePublish` cobre a entrada acrescentada antes
+  da listagem (lado "sobra"). RED: hook de verificação acionado, provando a
+  publicação indevida. GREEN: `Failed`, sem publicação.
+- `folderGainsFileDuringCopyKeepsBoth` continua válido: ali a entrada aparece
+  **depois** da listagem, então não entra no staging; a verificação pós-publicação
+  continua sinalizando `PublishedSourceChanged`.
+
 ## EXDEV injetado vs. verificação real
 
 A suíte padrão é determinística: `setPublishHookForTests()` devolve `false` com
@@ -144,6 +173,7 @@ fora do escopo desta rodada.
 | 6 — aceite | lote misto `Done`/`Skipped`/`Canceled` com resumo por item após trocar de aba; EXDEV opt-in | `operations_test` 36/36; suíte 7/7 (gate Release) |
 | feedback do PR #23 | remoção delimitada pelo snapshot, área privada por entrada, status `SourceRemovalIncomplete` | `operations_test` 45/45; `mainwindow_test` 45/45; suíte 7/7 (Debug e Release) |
 | feedback do PR #23 (rodada 3) | digest dos bytes copiados comparado com o snapshot antes da publicação | `operations_test` 51/51; `mainwindow_test` 47/47; suíte 7/7 (Debug e Release) |
+| feedback do PR #23 (rodada 4) | árvore preparada comparada com o snapshot completo antes de publicar pasta | `operations_test` 53/53; `mainwindow_test` 47/47; suíte 7/7 (Debug e Release) |
 
 O cenário de aceite usa `OperationsManager` + painel real em uma `QMainWindow`
 com `QTabWidget`: o conflito é resolvido por `Skip` no botão do painel e o
@@ -153,9 +183,9 @@ sincronizado com o worker. Após o `batchFinished`, as três linhas de status
 verificadas antes e depois de trocar de aba e voltar, com os arquivos e o
 inventário de temporários conferidos.
 
-## Gate final (terceira rodada de feedback)
+## Gate final (quarta rodada de feedback)
 
-Comandos executados após as três correções da terceira rodada:
+Comandos executados após a correção da quarta rodada:
 
 ```bash
 cmake --build build-debug -j4 && QT_QPA_PLATFORM=offscreen ctest --test-dir build-debug --output-on-failure
@@ -165,11 +195,11 @@ git diff --check
 ```
 
 - Debug: build limpo e **7/7 alvos**, `100% tests passed out of 7`, `Total Test
-  time (real) = 12.13 sec`.
+  time (real) = 11.80 sec`.
 - Release: terminou em `[100%] Built target operations_test`, sem erros;
   `grep -c 'warning:' /tmp/fm8-feedback-release.log` imprimiu **`0`**.
 - `ctest` Release: **7/7 alvos**, `100% tests passed out of 7`, `Total Test time
-  (real) = 11.31 sec` (`operations_test` 51 slots, `mainwindow_test` 47 slots).
+  (real) = 11.17 sec` (`operations_test` 53 slots, `mainwindow_test` 47 slots).
 - `git diff --check`: saída vazia, exit `0`.
 - `FM_CROSS_FS_TEST=1` não foi executado nesta rodada; verificação externa do
   solicitante registrada acima.

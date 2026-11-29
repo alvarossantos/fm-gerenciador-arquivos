@@ -78,6 +78,19 @@ struct ConflictResolution {
     bool keepBoth = false;
 };
 
+// Estado esperado de um item de origem, capturado antes da copia. A chave dos
+// mapas e o caminho relativo dentro da arvore (vazio para a raiz).
+struct ExpectedTreeEntry {
+    int type = 0;
+    QByteArray digest;
+    QByteArray linkText;
+};
+
+struct ExpectedSource {
+    QHash<QString, ExpectedTreeEntry> entries;
+    QString root;
+};
+
 class BatchWorker : public QObject
 {
     Q_OBJECT
@@ -98,7 +111,7 @@ signals:
 private:
     FileOps::Result copyFileItem(const QString &source, const QString &destination,
                                  qint64 &doneBytes, qint64 totalBytes, bool keepBothChosen = false,
-                                 const QHash<QString, QByteArray> *expectedDigests = nullptr);
+                                 const ExpectedSource *expected = nullptr);
     FileOps::Result moveItem(const QString &source, const QString &destination,
                              qint64 &doneBytes, qint64 totalBytes);
 
