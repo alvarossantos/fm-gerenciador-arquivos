@@ -88,7 +88,6 @@ struct ExpectedTreeEntry {
 
 struct ExpectedSource {
     QHash<QString, ExpectedTreeEntry> entries;
-    QString root;
 };
 
 class BatchWorker : public QObject

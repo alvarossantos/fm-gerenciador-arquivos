@@ -491,6 +491,18 @@ bool preparedTreeMatches(const QHash<QString, ExpectedTreeEntry> &expected,
     return true;
 }
 
+bool preparedEntryMatches(const ExpectedTreeEntry &expected, mode_t preparedType,
+                          const QByteArray &preparedDigest, const QByteArray &preparedLink)
+{
+    if (int(preparedType) != expected.type)
+        return false;
+    if (S_ISREG(preparedType) && preparedDigest != expected.digest)
+        return false;
+    if (S_ISLNK(preparedType) && preparedLink != expected.linkText)
+        return false;
+    return true;
+}
+
 bool removeTree(const QString &path, bool *removedAny = nullptr)
 {
     const QFileInfo fi(path);
@@ -634,13 +646,10 @@ struct CopyContext {
     std::function<void(qint64)> addBytes;
     // Chamado quando a publicação encontra EEXIST; escreve o próximo nome livre.
     std::function<bool(const QString &, QString *)> retryDestination;
-    // Digest esperado dos bytes copiados, indexado pelo caminho absoluto da origem.
-    // Preenchido apenas em movimentações EXDEV, a partir do snapshot inicial.
-    QHash<QString, QByteArray> expectedCopiedDigests;
-    // Árvore completa esperada (caminho relativo -> tipo/digest/texto do link) e a
-    // raiz de origem, usados para conferir o staging antes de publicar uma pasta.
+    // Árvore completa esperada (caminho relativo -> tipo/digest/texto do link),
+    // capturada antes da cópia em movimentações EXDEV. Cada item preparado é
+    // conferido contra sua entrada antes da publicação.
     const QHash<QString, ExpectedTreeEntry> *expectedTree = nullptr;
-    QString sourceRoot;
     QVector<PendingDir> dirs;
     int depth = 0;
     QString warnings;
@@ -659,12 +668,20 @@ void addMtimeWarning(CopyContext &ctx, const QString &path)
     ctx.warnings += QStringLiteral("Não foi possível preservar mtime de %1").arg(QFileInfo(path).fileName());
 }
 
-FileOps::Result copyEntry(const QString &source, const QString &destination, CopyContext &ctx)
+FileOps::Result copyEntry(const QString &source, const QString &destination,
+                          const QString &relative, CopyContext &ctx)
 {
     callEntryCopyHook();
     FileOps::Result r;
     r.source = source;
     r.destination = destination;
+
+    const ExpectedTreeEntry *expectedItem = nullptr;
+    if (ctx.expectedTree) {
+        const auto found = ctx.expectedTree->constFind(relative);
+        if (found != ctx.expectedTree->constEnd())
+            expectedItem = &found.value();
+    }
 
     struct stat st{};
     if (::lstat(QFile::encodeName(source).constData(), &st) != 0) {
@@ -694,6 +711,7 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
         return r;
     }
     const QString tempPath = staging.entry;
+    QCryptographicHash copiedHash(QCryptographicHash::Sha256);
     bool published = false;
     const auto cleanup = qScopeGuard([&] { cleanupStagingArea(staging, published); });
 
@@ -760,8 +778,10 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
                 r.status = FileOps::Status::Canceled;
                 return r;
             }
+            const QString childRelative =
+                relative.isEmpty() ? name : relative + QLatin1Char('/') + name;
             const FileOps::Result child = copyEntry(QDir(source).filePath(name),
-                                                    QDir(tempPath).filePath(name), ctx);
+                                                    QDir(tempPath).filePath(name), childRelative, ctx);
             r.bytes += child.bytes;
             if (child.status != FileOps::Status::Done) {
                 r.status = child.status;
@@ -787,16 +807,6 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
             }
             ctx.dirs.clear();
         }
-        if (isRootDir && ctx.expectedTree) {
-            SourceSnapshot prepared;
-            QString treeError;
-            if (!collectSnapshot(tempPath, QString(), prepared, &treeError)
-                || !preparedTreeMatches(*ctx.expectedTree, expectedTreeEntries(prepared))) {
-                r.status = FileOps::Status::Failed;
-                r.detail = kChangedMessage;
-                return r;
-            }
-        }
     } else {
         QFile in(source);
         if (!in.open(QIODevice::ReadOnly)) {
@@ -810,7 +820,6 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
         }
         captureEntryIdentity();
 
-        QCryptographicHash copiedHash(QCryptographicHash::Sha256);
         QByteArray buf;
         buf.resize(1024 * 1024);
         while (!in.atEnd()) {
@@ -860,13 +869,31 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
         times[0].tv_nsec = UTIME_OMIT; // decisão da spec: não preservar atime
         if (::utimensat(AT_FDCWD, tempEncoded.constData(), times, 0) != 0)
             addMtimeWarning(ctx, source);
+    }
 
-        // A origem pode ter voltado ao estado do snapshot após a cópia. Comparar os
-        // bytes efetivamente gravados evita publicar uma versão divergente e, por
-        // consequência, apagar a origem com o conteúdo correto.
-        const auto expectedDigest = ctx.expectedCopiedDigests.constFind(source);
-        if (expectedDigest != ctx.expectedCopiedDigests.constEnd()
-            && copiedHash.result() != expectedDigest.value()) {
+    // Todo item preparado é conferido contra o snapshot antes da publicação,
+    // inclusive itens avulsos e links: tipo, digest dos bytes gravados e texto
+    // do link. Para a raiz de pasta, confere a árvore completa.
+    if (expectedItem) {
+        struct stat preparedStat{};
+        bool matches = ::lstat(QFile::encodeName(tempPath).constData(), &preparedStat) == 0;
+        QByteArray preparedLink;
+        if (matches && S_ISLNK(preparedStat.st_mode)) {
+            QString linkError;
+            preparedLink = readLinkText(tempPath, &linkError);
+            matches = linkError.isEmpty();
+        }
+        if (matches) {
+            matches = preparedEntryMatches(*expectedItem, preparedStat.st_mode & S_IFMT,
+                                           copiedHash.result(), preparedLink);
+        }
+        if (matches && S_ISDIR(preparedStat.st_mode) && relative.isEmpty()) {
+            SourceSnapshot prepared;
+            QString treeError;
+            matches = collectSnapshot(tempPath, QString(), prepared, &treeError)
+                      && preparedTreeMatches(*ctx.expectedTree, expectedTreeEntries(prepared));
+        }
+        if (!matches) {
             r.status = FileOps::Status::Failed;
             r.detail = kChangedMessage;
             return r;
@@ -1118,17 +1145,8 @@ FileOps::Result BatchWorker::copyFileItem(const QString &source, const QString &
 
     CollisionState collision{resolution.keepBoth, false, false};
     CopyContext ctx;
-    if (expected) {
+    if (expected)
         ctx.expectedTree = &expected->entries;
-        ctx.sourceRoot = expected->root;
-        for (auto it = expected->entries.constBegin(); it != expected->entries.constEnd(); ++it) {
-            if (it.value().type != S_IFREG)
-                continue;
-            const QString path = it.key().isEmpty() ? expected->root
-                                                    : QDir(expected->root).filePath(it.key());
-            ctx.expectedCopiedDigests.insert(path, it.value().digest);
-        }
-    }
     ctx.canceled = [this] { return isCanceled(); };
     ctx.addBytes = [this, &doneBytes, totalBytes](qint64 n) {
         doneBytes += n;
@@ -1154,7 +1172,7 @@ FileOps::Result BatchWorker::copyFileItem(const QString &source, const QString &
         return true;
     };
 
-    FileOps::Result r = copyEntry(source, resolution.destination, ctx);
+    FileOps::Result r = copyEntry(source, resolution.destination, QString(), ctx);
     r.source = source;
     if (r.destination.isEmpty())
         r.destination = resolution.destination;
@@ -1290,7 +1308,6 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
         }
 
         ExpectedSource expected;
-        expected.root = source;
         expected.entries = expectedTreeEntries(snapshot);
 
         FileOps::Result copyRes = copyFileItem(source, target, doneBytes, totalBytes,

@@ -196,6 +196,9 @@ private slots:
     void copiedBytesDivergenceInsideDirectoryPreservesSource();
     void missingSnapshotEntryDuringCopyAbortsBeforePublish();
     void extraEntryDuringCopyAbortsBeforePublish();
+    void swappedRegularForLinkDuringCopyAbortsBeforePublish();
+    void swappedLinkForRegularDuringCopyAbortsBeforePublish();
+    void changedLinkTargetDuringCopyAbortsBeforePublish();
     void removalFailureAfterPublishReportsExactMessage();
     void samePathMoveIsNoOpAndFolderIntoItselfIsRejected();
     void readOnlyFolderCollisionRemovesStagingWithoutTouchingDestination();
@@ -1391,6 +1394,225 @@ void OperationsTest::extraEntryDuringCopyAbortsBeforePublish()
     QVERIFY(QFileInfo::exists(bigFile));
     QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("tree"))));
     QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::swappedLinkForRegularDuringCopyAbortsBeforePublish()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcLink = srcRoot.filePath(QStringLiteral("link.bin"));
+    const QString heldLink = srcRoot.filePath(QStringLiteral("held-link"));
+    const QByteArray originalTarget = QFile::encodeName(srcRoot.filePath(QStringLiteral("target.txt")));
+    QVERIFY(::symlink(originalTarget.constData(), QFile::encodeName(srcLink).constData()) == 0);
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    bool swapped = false;
+    setEntryCopyHookForTests([&] {
+        if (swapped)
+            return;
+        if (!QFile::rename(srcLink, heldLink))
+            return;
+        if (!writePayload(srcLink, QByteArray("arquivo-temporario")))
+            return;
+        swapped = true;
+    });
+    const auto resetEntry = qScopeGuard([] { setEntryCopyHookForTests({}); });
+
+    bool restored = false;
+    setVerifySourceHookForTests([&](const QString &) {
+        if (!QFile::remove(srcLink) || !QFile::rename(heldLink, srcLink))
+            return false;
+        restored = true;
+        return true;
+    });
+    const auto resetVerify = qScopeGuard([] { setVerifySourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcLink};
+
+    auto run = prepareWorker(75, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QVERIFY2(swapped, "o link nao foi trocado por arquivo antes da copia");
+    QVERIFY(!restored);
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QCOMPARE(results.at(0).detail, QStringLiteral("Origem alterada durante a cópia"));
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("link.bin"))));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+
+    QVERIFY(QFile::remove(srcLink));
+    QVERIFY(QFile::rename(heldLink, srcLink));
+    QCOMPARE(linkTarget(srcLink), originalTarget);
+}
+
+void OperationsTest::changedLinkTargetDuringCopyAbortsBeforePublish()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcLink = srcRoot.filePath(QStringLiteral("link.bin"));
+    const QByteArray originalTarget = QFile::encodeName(srcRoot.filePath(QStringLiteral("alvo-a")));
+    const QByteArray otherTarget = QFile::encodeName(srcRoot.filePath(QStringLiteral("alvo-b")));
+    QVERIFY(::symlink(originalTarget.constData(), QFile::encodeName(srcLink).constData()) == 0);
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    bool swapped = false;
+    setEntryCopyHookForTests([&] {
+        if (swapped)
+            return;
+        if (::unlink(QFile::encodeName(srcLink).constData()) != 0)
+            return;
+        if (::symlink(otherTarget.constData(), QFile::encodeName(srcLink).constData()) != 0)
+            return;
+        swapped = true;
+    });
+    const auto resetEntry = qScopeGuard([] { setEntryCopyHookForTests({}); });
+
+    bool restored = false;
+    setVerifySourceHookForTests([&](const QString &) {
+        if (::unlink(QFile::encodeName(srcLink).constData()) != 0)
+            return false;
+        if (::symlink(originalTarget.constData(), QFile::encodeName(srcLink).constData()) != 0)
+            return false;
+        restored = true;
+        return true;
+    });
+    const auto resetVerify = qScopeGuard([] { setVerifySourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcLink};
+
+    auto run = prepareWorker(76, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QVERIFY2(swapped, "o texto do link nao foi trocado antes da copia");
+    QVERIFY(!restored);
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QCOMPARE(results.at(0).detail, QStringLiteral("Origem alterada durante a cópia"));
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("link.bin"))));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+
+    QVERIFY(::unlink(QFile::encodeName(srcLink).constData()) == 0);
+    QVERIFY(::symlink(originalTarget.constData(), QFile::encodeName(srcLink).constData()) == 0);
+    QCOMPARE(linkTarget(srcLink), originalTarget);
+}
+
+void OperationsTest::swappedRegularForLinkDuringCopyAbortsBeforePublish()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcFile = srcRoot.filePath(QStringLiteral("file.bin"));
+    const QString heldFile = srcRoot.filePath(QStringLiteral("held.bin"));
+    const QString targetFile = srcRoot.filePath(QStringLiteral("target.txt"));
+    const QByteArray original(2 * 1024 * 1024 + 13, 'A');
+    QVERIFY(writePayload(srcFile, original));
+    QVERIFY(writePayload(targetFile, QByteArray("alvo")));
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    bool swapped = false;
+    setEntryCopyHookForTests([&] {
+        if (swapped)
+            return;
+        if (!QFile::rename(srcFile, heldFile))
+            return;
+        if (::symlink(QFile::encodeName(targetFile).constData(),
+                      QFile::encodeName(srcFile).constData()) != 0) {
+            QFile::rename(heldFile, srcFile);
+            return;
+        }
+        swapped = true; // mesmo inode preservado em heldFile
+    });
+    const auto resetEntry = qScopeGuard([] { setEntryCopyHookForTests({}); });
+
+    bool restored = false;
+    setVerifySourceHookForTests([&](const QString &) {
+        if (!QFile::remove(srcFile) || !QFile::rename(heldFile, srcFile))
+            return false;
+        restored = true;
+        return true; // origem "íntegra": o tipo mudou só durante a cópia
+    });
+    const auto resetVerify = qScopeGuard([] { setVerifySourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcFile};
+
+    auto run = prepareWorker(74, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QVERIFY2(swapped, "o item nao foi trocado por link antes da copia");
+    QVERIFY(!restored); // abortou antes da verificacao pos-publicacao
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QCOMPARE(results.at(0).detail, QStringLiteral("Origem alterada durante a cópia"));
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("file.bin"))));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+
+    // O hook de entry moveu o arquivo original para heldFile; devolver o nome e
+    // conferir os bytes prova que a origem nao foi apagada.
+    QVERIFY(QFile::remove(srcFile));
+    QVERIFY(QFile::rename(heldFile, srcFile));
+    QCOMPARE(fileContents(srcFile), original);
 }
 
 void OperationsTest::missingSnapshotEntryDuringCopyAbortsBeforePublish()
