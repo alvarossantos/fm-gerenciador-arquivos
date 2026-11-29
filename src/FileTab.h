@@ -1,5 +1,6 @@
 #pragma once
 #include <QModelIndex>
+#include <QRect>
 #include <QSize>
 #include <QStringList>
 #include <QWidget>
@@ -57,6 +58,9 @@ using FixPathDialogHook = std::function<QString(const QString &)>;
 void setFixPathDialogHookForTests(FixPathDialogHook hook);
 using PlacesMenuHook = std::function<void(QMenu *, int)>;
 void setPlacesMenuHookForTests(PlacesMenuHook hook);
+
+QRect favoriteDragHandleRect(const QRect &itemRect);
+bool favoriteDragHandleAt(QListWidget *view, const QPoint &viewportPos);
 
 class FileTab : public QWidget {
     Q_OBJECT

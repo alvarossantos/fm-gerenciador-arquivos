@@ -31,9 +31,12 @@ signals:
     void changed();
 
 private:
+    using Items = QVector<Favorite>;
+
     void load();
-    void save();
-    bool contains(const QString &path) const;
+    Items persisted() const;
+    void save(const Items &items);
+    static int indexOfPath(const Items &items, const QString &path);
 
     QVector<Favorite> m_items;
     QSettings *m_settings = nullptr;

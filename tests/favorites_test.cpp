@@ -1,6 +1,7 @@
 #include <QtTest>
 
 #include <QDir>
+#include <QFileInfo>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -25,6 +26,7 @@ private slots:
     void setPathKeepsLabelAndPosition();
     void malformedJsonStartsEmpty();
     void isAvailableUsesDirectory();
+    void twoLiveModelsPreserveEachOthersAdditions();
 
 private:
     static QSettings settings()
@@ -34,6 +36,7 @@ private:
 
     QByteArray m_previousConfig;
     bool m_hadConfig = false;
+    QString m_previousPath;
     std::unique_ptr<QTemporaryDir> m_config;
 };
 
@@ -43,11 +46,14 @@ void FavoritesModelTest::initTestCase()
     m_hadConfig = !m_previousConfig.isNull();
     m_config = std::make_unique<QTemporaryDir>();
     QVERIFY(m_config->isValid());
+    m_previousPath = QFileInfo(settings().fileName()).absolutePath();
     QVERIFY(qputenv("XDG_CONFIG_HOME", m_config->path().toUtf8()));
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, m_config->path());
 }
 
 void FavoritesModelTest::cleanupTestCase()
 {
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, m_previousPath);
     if (m_hadConfig)
         qputenv("XDG_CONFIG_HOME", m_previousConfig);
     else
@@ -175,6 +181,24 @@ void FavoritesModelTest::isAvailableUsesDirectory()
     QVERIFY(model.add(dir.path() + QStringLiteral("/nao-existe-xyz")));
     QVERIFY(model.isAvailable(0));
     QVERIFY(!model.isAvailable(1));
+}
+
+void FavoritesModelTest::twoLiveModelsPreserveEachOthersAdditions()
+{
+    QSettings s = settings();
+    s.remove(QStringLiteral("favorites/items"));
+    FavoritesModel first(&s);
+    FavoritesModel second(&s);
+
+    QVERIFY(first.add(QStringLiteral("/tmp/fm-janela-a"), QStringLiteral("A")));
+    QVERIFY(second.add(QStringLiteral("/tmp/fm-janela-b"), QStringLiteral("B")));
+    QVERIFY(first.add(QStringLiteral("/tmp/fm-janela-c"), QStringLiteral("C")));
+
+    FavoritesModel reopened(&s);
+    QCOMPARE(reopened.count(), 3);
+    QCOMPARE(reopened.items().at(0).path, QStringLiteral("/tmp/fm-janela-a"));
+    QCOMPARE(reopened.items().at(1).path, QStringLiteral("/tmp/fm-janela-b"));
+    QCOMPARE(reopened.items().at(2).path, QStringLiteral("/tmp/fm-janela-c"));
 }
 
 QTEST_MAIN(FavoritesModelTest)

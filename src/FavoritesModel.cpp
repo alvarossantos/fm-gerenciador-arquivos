@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 #include <QSettings>
 
 namespace {
@@ -41,7 +42,11 @@ bool FavoritesModel::isAvailable(int index) const
 bool FavoritesModel::add(const QString &path, const QString &label)
 {
     const QString clean = QDir::cleanPath(path);
-    if (clean.isEmpty() || clean == QStringLiteral("/") || contains(clean))
+    if (clean.isEmpty() || clean == QStringLiteral("/"))
+        return false;
+
+    Items current = persisted();
+    if (indexOfPath(current, clean) >= 0)
         return false;
 
     QString text = label;
@@ -51,8 +56,9 @@ bool FavoritesModel::add(const QString &path, const QString &label)
             text = clean;
     }
 
-    m_items.append({ clean, text });
-    save();
+    current.append({ clean, text });
+    save(current);
+    m_items = current;
     emit changed();
     return true;
 }
@@ -61,8 +67,14 @@ bool FavoritesModel::remove(int index)
 {
     if (index < 0 || index >= m_items.size())
         return false;
-    m_items.removeAt(index);
-    save();
+    const QString path = m_items.at(index).path;
+    Items current = persisted();
+    const int at = indexOfPath(current, path);
+    if (at < 0)
+        return false;
+    current.removeAt(at);
+    save(current);
+    m_items = current;
     emit changed();
     return true;
 }
@@ -71,8 +83,16 @@ bool FavoritesModel::move(int from, int to)
 {
     if (from == to || from < 0 || to < 0 || from >= m_items.size() || to >= m_items.size())
         return false;
-    m_items.move(from, to);
-    save();
+    const QString sourcePath = m_items.at(from).path;
+    const QString targetPath = m_items.at(to).path;
+    Items current = persisted();
+    const int source = indexOfPath(current, sourcePath);
+    const int target = indexOfPath(current, targetPath);
+    if (source < 0 || target < 0 || source == target)
+        return false;
+    current.move(source, target);
+    save(current);
+    m_items = current;
     emit changed();
     return true;
 }
@@ -82,20 +102,36 @@ bool FavoritesModel::reorder(const QVector<int> &order)
     if (order.size() != m_items.size())
         return false;
 
-    QVector<Favorite> reordered;
-    reordered.reserve(order.size());
-    QVector<bool> seen(m_items.size(), false);
+    QVector<QString> paths;
+    QSet<QString> seen;
     for (int index : order) {
-        if (index < 0 || index >= m_items.size() || seen[index])
+        if (index < 0 || index >= m_items.size())
             return false;
-        seen[index] = true;
-        reordered.append(m_items.at(index));
+        const QString path = m_items.at(index).path;
+        if (seen.contains(path))
+            return false;
+        seen.insert(path);
+        paths.append(path);
     }
-    if (reordered == m_items)
+
+    Items current = persisted();
+    Items reordered;
+    reordered.reserve(current.size());
+    for (const QString &path : paths) {
+        const int at = indexOfPath(current, path);
+        if (at < 0)
+            return false;
+        reordered.append(current.at(at));
+    }
+    for (const Favorite &favorite : current) {
+        if (!seen.contains(favorite.path))
+            reordered.append(favorite);
+    }
+    if (reordered == current)
         return false;
 
+    save(reordered);
     m_items = reordered;
-    save();
     emit changed();
     return true;
 }
@@ -105,32 +141,41 @@ bool FavoritesModel::setPath(int index, const QString &path)
     if (index < 0 || index >= m_items.size())
         return false;
 
+    const QString oldPath = m_items.at(index).path;
     const QString clean = QDir::cleanPath(path);
-    if (clean.isEmpty() || clean == QStringLiteral("/"))
-        return false;
-    for (int i = 0; i < m_items.size(); ++i) {
-        if (i != index && m_items.at(i).path == clean)
-            return false;
-    }
-    if (!QDir(clean).exists() || m_items.at(index).path == clean)
+    if (clean.isEmpty() || clean == QStringLiteral("/") || !QDir(clean).exists()
+        || clean == oldPath)
         return false;
 
-    m_items[index].path = clean;
-    save();
+    Items current = persisted();
+    const int at = indexOfPath(current, oldPath);
+    if (at < 0 || indexOfPath(current, clean) >= 0)
+        return false;
+
+    current[at].path = clean;
+    save(current);
+    m_items = current;
     emit changed();
     return true;
 }
 
 void FavoritesModel::load()
 {
+    m_items = persisted();
+}
+
+FavoritesModel::Items FavoritesModel::persisted() const
+{
+    Items items;
+    m_settings->sync();
     const QByteArray raw = m_settings->value(QLatin1String(kItemsKey)).toByteArray();
     if (raw.isEmpty())
-        return;
+        return items;
 
     QJsonParseError error;
     const QJsonDocument doc = QJsonDocument::fromJson(raw, &error);
     if (error.error != QJsonParseError::NoError || !doc.isArray())
-        return;
+        return items;
 
     for (const QJsonValue &value : doc.array()) {
         if (!value.isObject())
@@ -140,17 +185,18 @@ void FavoritesModel::load()
         if (path.isEmpty())
             continue;
         const QString clean = QDir::cleanPath(path);
-        if (clean == QStringLiteral("/") || contains(clean))
+        if (clean == QStringLiteral("/") || indexOfPath(items, clean) >= 0)
             continue;
         const QString label = object.value(QLatin1String(kLabelKey)).toString();
-        m_items.append({ clean, label.isEmpty() ? QFileInfo(clean).fileName() : label });
+        items.append({ clean, label.isEmpty() ? QFileInfo(clean).fileName() : label });
     }
+    return items;
 }
 
-void FavoritesModel::save()
+void FavoritesModel::save(const Items &items)
 {
     QJsonArray array;
-    for (const Favorite &favorite : m_items) {
+    for (const Favorite &favorite : items) {
         QJsonObject object;
         object.insert(QLatin1String(kPathKey), favorite.path);
         object.insert(QLatin1String(kLabelKey), favorite.label);
@@ -161,11 +207,11 @@ void FavoritesModel::save()
     m_settings->sync();
 }
 
-bool FavoritesModel::contains(const QString &path) const
+int FavoritesModel::indexOfPath(const Items &items, const QString &path)
 {
-    for (const Favorite &favorite : m_items) {
-        if (favorite.path == path)
-            return true;
+    for (int i = 0; i < items.size(); ++i) {
+        if (items.at(i).path == path)
+            return i;
     }
-    return false;
+    return -1;
 }

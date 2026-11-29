@@ -197,19 +197,23 @@ QToolBar *toolbar(QWidget *window)
 
 struct TempConfig {
     QTemporaryDir dir;
-    QByteArray previous = qgetenv("XDG_CONFIG_HOME");
-    bool wasSet = !previous.isNull();
+    QByteArray previousEnv = qgetenv("XDG_CONFIG_HOME");
+    bool wasSet = !previousEnv.isNull();
+    const QString previousPath = QFileInfo(
+        QSettings(QStringLiteral("fm"), QStringLiteral("fm")).fileName()).absolutePath();
     QScopeGuard<std::function<void()>> restore;
 
     TempConfig()
         : restore([this] {
+              QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, previousPath);
               if (wasSet)
-                  qputenv("XDG_CONFIG_HOME", previous);
+                  qputenv("XDG_CONFIG_HOME", previousEnv);
               else
                   qunsetenv("XDG_CONFIG_HOME");
           })
     {
         qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, dir.path());
     }
 };
 
@@ -512,6 +516,10 @@ private slots:
     void dragReorderPersistsAndSyncsTabs();
     void nonFavoriteItemsRejectDragAndDrop();
     void favoritesSurviveRestart();
+    void favoritesSectionTogglesFromKeyboard();
+    void brokenFavoriteReachableByKeyboard();
+    void altArrowKeepsSelectionOnFavorite();
+    void favoritesDragStartsOnlyFromHandle();
 };
 
 void MainWindowTest::shortcutActionsHaveReadableLabels()
@@ -3024,7 +3032,7 @@ void MainWindowTest::brokenFavoriteAfterExternalRemoval()
     QVERIFY(places);
     QListWidgetItem *item = favoriteItem(places, gone);
     QVERIFY(item);
-    QVERIFY(!(item->flags() & Qt::ItemIsEnabled));
+    QVERIFY2(item->flags() & Qt::ItemIsEnabled, "favorito quebrado saiu da navegação por teclado");
     QVERIFY2(item->toolTip().contains(QStringLiteral("Caminho indisponível")),
              qPrintable(item->toolTip()));
 }
@@ -3267,10 +3275,14 @@ void MainWindowTest::dragReorderPersistsAndSyncsTabs()
         QCOMPARE(side->indexFromItem(favoriteItem(side, c)).row()
                  < side->indexFromItem(favoriteItem(side, a)).row(), true);
     }
-    const QString stored = QSettings(QStringLiteral("fm"), QStringLiteral("fm"))
-                               .value(QStringLiteral("favorites/items")).toString();
-    QVERIFY(stored.indexOf(QStringLiteral("B")) < stored.indexOf(QStringLiteral("C")));
-    QVERIFY(stored.indexOf(QStringLiteral("C")) < stored.indexOf(QStringLiteral("A")));
+    FavoritesModel persisted;
+    QCOMPARE(persisted.count(), 3);
+    QCOMPARE(persisted.items().at(0).label, QStringLiteral("B"));
+    QCOMPARE(persisted.items().at(1).label, QStringLiteral("C"));
+    QCOMPARE(persisted.items().at(2).label, QStringLiteral("A"));
+    QCOMPARE(persisted.items().at(0).path, QDir::cleanPath(b));
+    QCOMPARE(persisted.items().at(1).path, QDir::cleanPath(c));
+    QCOMPARE(persisted.items().at(2).path, QDir::cleanPath(a));
 }
 
 void MainWindowTest::nonFavoriteItemsRejectDragAndDrop()
@@ -3343,6 +3355,155 @@ void MainWindowTest::favoritesSurviveRestart()
         QVERIFY(itemB && itemA);
         QVERIFY(places->indexFromItem(itemB).row() < places->indexFromItem(itemA).row());
     }
+}
+
+void MainWindowTest::favoritesSectionTogglesFromKeyboard()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString dirA = root.filePath(QStringLiteral("a"));
+    QVERIFY(QDir().mkpath(dirA));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(choosePreset(&w, QStringLiteral("Compacta")));
+    QVERIFY(w.favorites()->add(dirA, QStringLiteral("A")));
+
+    auto *places = w.findChild<FileTab *>()->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QListWidgetItem *section = sectionItem(places, QStringLiteral("favorites"));
+    QListWidgetItem *item = favoriteItem(places, dirA);
+    QVERIFY(section);
+    QVERIFY(item);
+    QVERIFY2(section->flags() & Qt::ItemIsSelectable, "cabeçalho não pode receber foco");
+    places->setCurrentItem(section);
+    QTest::keyClick(places, Qt::Key_Space);
+    QVERIFY2(item->isHidden(), "Espaço não recolheu os favoritos");
+    QTest::keyClick(places, Qt::Key_Space);
+    QVERIFY2(!item->isHidden(), "Espaço não expandiu os favoritos");
+}
+
+void MainWindowTest::brokenFavoriteReachableByKeyboard()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString gone = root.filePath(QStringLiteral("sumiu"));
+    const QString target = root.filePath(QStringLiteral("novo"));
+    QVERIFY(QDir().mkpath(gone));
+    QVERIFY(QDir().mkpath(target));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(gone, QStringLiteral("Sumiu")));
+    QVERIFY(QDir(root.path()).rmdir(QStringLiteral("sumiu")));
+
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QListWidgetItem *broken = favoriteItem(places, gone);
+    QVERIFY(broken);
+    QVERIFY2(broken->flags() & Qt::ItemIsEnabled, "favorito quebrado saiu da navegação");
+    QVERIFY2(broken->flags() & Qt::ItemIsSelectable, "favorito quebrado não pode ser selecionado");
+
+    places->setCurrentItem(nullptr);
+    bool reached = false;
+    for (int i = 0; i < places->count() + 2 && !reached; ++i) {
+        QTest::keyClick(places, Qt::Key_Down);
+        reached = places->currentItem() == broken;
+    }
+    QVERIFY2(reached, "teclado não alcança favorito com caminho indisponível");
+
+    setFixPathDialogHookForTests([&target](const QString &) { return QDir::cleanPath(target); });
+    const auto restoreDialog = qScopeGuard([] { setFixPathDialogHookForTests({}); });
+    bool fixed = false;
+    setPlacesMenuHookForTests([&fixed](QMenu *menu, int) {
+        QTimer::singleShot(0, [] { closePopups(); });
+        QAction *action = actionByObjectName(menu, QStringLiteral("favoriteFixAction"));
+        if (action && action->isEnabled()) {
+            fixed = true;
+            action->trigger();
+        }
+    });
+    const auto restoreMenu = qScopeGuard([] { setPlacesMenuHookForTests({}); });
+
+    QTest::keyClick(places, Qt::Key_Menu);
+    QApplication::processEvents();
+    QVERIFY2(fixed, "tecla de contexto não abriu Corrigir caminho para favorito quebrado");
+    QCOMPARE(w.favorites()->items().first().path, QDir::cleanPath(target));
+    QVERIFY(favoriteItem(places, target));
+}
+
+void MainWindowTest::altArrowKeepsSelectionOnFavorite()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString dirA = root.filePath(QStringLiteral("a"));
+    const QString dirB = root.filePath(QStringLiteral("b"));
+    const QString dirC = root.filePath(QStringLiteral("c"));
+    QVERIFY(QDir().mkpath(dirA));
+    QVERIFY(QDir().mkpath(dirB));
+    QVERIFY(QDir().mkpath(dirC));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(dirA, QStringLiteral("A")));
+    QVERIFY(w.favorites()->add(dirB, QStringLiteral("B")));
+    QVERIFY(w.favorites()->add(dirC, QStringLiteral("C")));
+
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QListWidgetItem *itemB = favoriteItem(places, dirB);
+    QVERIFY(itemB);
+    places->setCurrentItem(itemB);
+
+    QTest::keyClick(places, Qt::Key_Up, Qt::AltModifier);
+    QCOMPARE(selectedPlacePath(tab), QDir::cleanPath(dirB));
+    QVERIFY2(places->currentItem()
+                 && places->currentItem()->data(FileTab::FavoriteIndexRole).isValid(),
+             "Alt+Up selecionou um cabeçalho");
+}
+
+void MainWindowTest::favoritesDragStartsOnlyFromHandle()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString a = root.filePath(QStringLiteral("a"));
+    const QString b = root.filePath(QStringLiteral("b"));
+    QVERIFY(QDir().mkpath(a));
+    QVERIFY(QDir().mkpath(b));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(a, QStringLiteral("A")));
+    QVERIFY(w.favorites()->add(b, QStringLiteral("B")));
+
+    auto *places = w.findChild<FileTab *>()->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QListWidgetItem *itemA = favoriteItem(places, a);
+    QListWidgetItem *itemB = favoriteItem(places, b);
+    QVERIFY(itemA);
+    QVERIFY(itemB);
+    const QRect rectA = places->visualItemRect(itemA);
+    const QRect rectB = places->visualItemRect(itemB);
+    QVERIFY2(rectA.isValid() && rectB.isValid(), "favoritos sem geometria visível");
+    const QPoint textPos(rectA.left() + 40, rectA.center().y());
+    const QPoint handlePos(rectA.right() - 7, rectA.center().y());
+    const QPoint target(rectB.center().x(), rectB.center().y());
+
+    QVERIFY2(itemA->flags() & Qt::ItemIsDragEnabled, "favorito não permite arraste pela alça");
+    QVERIFY2(!favoriteDragHandleAt(places, textPos), "arraste começa pelo texto do favorito");
+    QVERIFY2(favoriteDragHandleAt(places, handlePos), "alça de arraste ausente no favorito");
 }
 
 QTEST_MAIN(MainWindowTest)
