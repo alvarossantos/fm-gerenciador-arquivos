@@ -31,5 +31,9 @@ Quarta rodada de feedback do PR #23 (branch `feat/operacoes-em-segundo-plano`, H
   caminho relativo derivado do snapshot, `collectSnapshot()` no staging e
   `preparedTreeMatches()` antes de `publishRename()` da raiz. Suíte: 53/53 e
   47/47, `git diff --check` limpo.
-- **Pendente:** gates Debug/Release, commit, re-revisão escopada, push e
-  atualização do corpo do PR #23. Sem merge até aprovação explícita.
+- **Gates:** Debug 7/7 (11,80s), Release 7/7 (11,17s), 0 warnings,
+  `git diff --check` limpo, `operations_test` 53/53, `mainwindow_test` 47/47.
+- **Re-revisão escopada (`86809c1..967542e`):** 0 Critical, 0 Important,
+  0 Minor; bloqueio de perda de dados `ADDRESSED`, nenhuma regressão nova.
+- **Pendente:** push e atualização do corpo do PR #23. Sem merge até aprovação
+  explícita.
