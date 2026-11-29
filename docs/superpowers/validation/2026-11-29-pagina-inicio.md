@@ -13,6 +13,8 @@ Qt 6.12, build nativo (sem container).
 | Testes Debug | `ctest --test-dir build-debug -V` | ✅ 8/8 (12.66 s) |
 | Testes Release | `ctest --test-dir build-release -V` | ✅ 8/8 (12.48 s, 56 casos em `operations_test`) |
 | Teste da paleta | `ctest --test-dir build-debug -R mainwindow_test -V` | ✅ `homeWidgetsInheritActivePalette` verde após o qss |
+| Revisão do PR #25 — Debug | `ctest --test-dir build-debug -V` | ✅ 8/8 (73 casos em `mainwindow_test`) |
+| Revisão do PR #25 — Release | `cmake --build build-release -j4 && ctest --test-dir build-release -V` | ✅ 0 warnings, 8/8 (12,85 s) |
 
 O teste `homeWidgetsInheritActivePalette` foi escrito primeiro e confirmado
 vermelho antes de `src/ThemeManager.cpp` ganhar o seletor
@@ -33,6 +35,7 @@ Critério do plano: descartar a 1ª rodada, mediana das 6 restantes ≤ 180 ms.
 | HEAD, série final (load 0,83) | 202, 197, 214, 205, 199, 199, 209 | **202 ms** |
 | Baseline `main@66ee5f6` (repo principal) | 195, 198, 177, 208, 191, 210, 205 | **201,5 ms** |
 | Baseline `origin/main@688e580` (worktree limpo) | 418, 197, 202, 199, 194, 202, 200 | **199,5 ms** |
+| Após correções da revisão (load 1,01) | 230, 208, 199, 200, 203, 237, 208 | **205,5 ms** |
 
 Comparação pareada e alternada (mesma máquina, ordem base/head alternada a
 cada par; descartada a 1ª rodada de cada binário):
@@ -62,39 +65,64 @@ inicialização). Registro **exceção documentada**: sem evidência de regress�
 mas sem aprovação limpa do gate de 180 ms. Novas medições devem rodar em
 sessão sem Electron/shell ativos antes de fechar o critério de performance.
 
+## Correções da revisão do PR #25
+
+Quatro pontos levantados na revisão, cada um com teste RED antes da correção:
+
+| Teste | Falha antes | Correção |
+|---|---|---|
+| `homeEntryOpensWithEnter` | `tab->isHome()` falso após `QTest::keyClick(places, Return)` | `eventFilter` trata `Return`/`Enter` no item da lateral com `data(Qt::UserRole) == HomeRoute` (`FileTab.cpp:1863`) |
+| `directHomeRouteUsesRealDirectoryAndTitle` | aba `inicio`, `currentDirectory() == fm:/inicio`, Nova janela com rota inválida | `m_realPath` inicializa com `QDir::homePath()` na rota virtual (`FileTab.cpp:910`); `addTab` rotula `Início` (`MainWindow.cpp:440`) |
+| `homePageHidesPreviewPanel` | prévia vazia da Avançada ocupava a página Início | `m_previewWanted` preserva a preferência e `goTo` reaplica `setPreviewVisible` fora do Início (`FileTab.cpp:1033`, `FileTab.h:220`) |
+| Rótulos dos cartões (visual) | `opt.rect` de 63–90 px, `decorationSize` 48 px → área de texto com largura negativa; grade parecia vazia | delegate usa a célula do `QListView` (`visualRect` + `gridSize`) e `SE_ItemViewItemDecoration`; `gridSize` 180×100 (`FileTab.cpp:518`, `:723`) |
+
+CTest externo 7/8: único erro é `QVERIFY(createUnixSocket(socketPath))` em
+`tests/operations_test.cpp:783` (`bind()` → `EPERM`), já registrado como
+limitação de ambiente em
+`docs/superpowers/validation/2026-11-28-operacoes-em-segundo-plano.md:187`.
+`filetab_test` e `mainwindow_test` passaram. Local: 8/8 em Debug e Release.
+
 ## Validação visual (iNiR, paleta da shell)
 
 Paleta: `/home/alvaro/.local/state/quickshell/user/generated/app-palette.json`.
-Config isolada por preset em `/home/alvaro/fm-capture-workspace/config/home-<preset>`
-com favoritos semente (Projetos, Downloads, Documentos e um caminho inexistente).
-Capturas em `/home/alvaro/fm-capture-workspace/captures/` (`inicio-*.png`).
+Config isolada por preset em `/home/alvaro/fm-capture-workspace/config/final-<preset>`
+com favoritos semente válidos (Projetos, Downloads, Documentos e um caminho
+inexistente) gravados como JSON escapado no INI do `QSettings`.
+Capturas finais em `/home/alvaro/fm-capture-workspace/captures/final-<preset>-{inicial,selecionado}.png`.
 
 Janela estreita (709×1012) obtida com `umbriel msg window-set-primary-extent 0.38`,
-foco via `umbriel msg window-focus <id>` e captura com `grim`.
+foco via `umbriel msg window-focus <id>` e captura com `grim`. A seleção de
+cartão foi obtida com `Tab`, `Tab`, `Down` (a ordem de foco observada foi
+`places` → `homeFavorites` → `homeAddFavorite` → `homeLocations`).
 
-| Preset | Favoritos / botão / Locais (OCR) | Locais em linhas | Highlight no botão |
+| Preset | Cartões lidos por OCR | Locais em linhas | Seleção (px na grade) |
 |---|---|---|---|
-| compact | `Início`, `Favoritos`, `Adicionar favorito…`, `Locais` | 2 (y≈815, 859) | 692 px |
-| balanced | idem | 2 (y≈815, 859) | 692 px |
-| advanced | idem | 3 (y≈815, 903, 948) | 692 px |
+| compact | `Projetos`, `Downloads`, `Documentos`, `inexistente` + caminhos | 2 (y≈815, 859) | 3934 |
+| balanced | idem | 2 (y≈815, 859) | 3934 |
+| advanced | idem | 2 (y≈815, 859) | 3934 |
 
+- Antes da correção do delegate, o OCR da grade retornava apenas glifos de
+  ícone (`|`, `i`, `A`); depois, lê os quatro rótulos e os quatro caminhos,
+  inclusive `inexistente` (cartão de caminho indisponível).
+- A prévia vazia da Avançada foi removida do Início; por isso a faixa de
+  Locais voltou a 2 linhas nos três presets (antes eram 3 na Avançada).
 - O botão **Adicionar favorito…** recebe foco após a grade e antes dos Locais;
   a borda com `Highlight` (#cc925c) aparece nos três presets. A ordem
   grade → botão → Locais também é asserção automatizada em
   `homeTabFocusOrderReachesAddButtonAndLocations` via `QApplication::focusWidget()`.
-- A faixa de Locais quebra em 2–3 linhas na janela estreita, sem cortar rótulos.
-- O cartão de caminho inexistente é desenhado com a cor de caminho indisponível
-  da paleta ativa (`LinkVisited`/`PlaceholderText`), sem cor literal no delegate.
-- A seleção de cartão usa `Highlight`/`HighlightedText` via `opt.palette`;
-  validada por código/teste, não por contagem de pixels (o clique por
-  `ydotool` aborta com `stack smashing detected` neste compositor).
-- Navegação por `fm://inicio` via Ctrl+L abriu a página, com título
-  `Início — fm` e entrada **Início** no topo da lateral.
+- O cartão de caminho inexistente é desenhado com `LinkVisited`/
+  `PlaceholderText` da paleta ativa, sem cor literal no delegate.
+- A seleção de cartão usa `Highlight`/`HighlightedText` via `opt.palette`
+  (3934 px de diferença na região da grade entre a captura inicial e a
+  selecionada). `ydotool` aborta com `stack smashing detected` neste
+  compositor; a navegação por teclada via `wtype` foi usada no lugar.
+- `fm 'fm://inicio'` abre com título **Início**, `currentDirectory()` na
+  pasta pessoal e Nova janela apontando para a pasta pessoal.
 
 ## Estado
 
-- Código, testes e capturas prontos para commit da Task 6.
+- Correções da revisão commitadas e publicadas no PR #25.
 - Bench registrado com exceção documentada (sem regressão detectada, gate de
   180 ms não reproduzível na sessão).
-- PR a criar com `Refs #9`; Issue #9 permanece aberta; nenhum merge sem
-  aprovação explícita.
+- PR #25 permanece aberto com `Refs #9`; Issue #9 permanece aberta; nenhum
+  merge sem aprovação explícita.

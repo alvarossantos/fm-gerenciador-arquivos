@@ -515,7 +515,16 @@ public:
 
         const bool broken = !(opt.state & QStyle::State_Enabled);
         const QFontMetrics fm(opt.font);
-        QRect text = opt.rect.adjusted(opt.decorationSize.width() + 10, 2, -20, -2);
+        const auto *view = qobject_cast<const QListView *>(option.widget);
+        const QRect itemRect = view ? view->visualRect(index) : opt.rect;
+        const QSize grid = view ? view->gridSize() : QSize();
+        const QRect cell = grid.isValid()
+            ? QRect(itemRect.center().x() - grid.width() / 2, itemRect.top(),
+                    grid.width(), grid.height())
+            : itemRect;
+        const QRect deco = view ? view->style()->subElementRect(
+            QStyle::SE_ItemViewItemDecoration, &opt, view) : QRect();
+        QRect text = cell.adjusted(6, deco.bottom() - cell.top() + 2, -6, -2);
         painter->save();
         painter->setClipRect(text);
         painter->setPen(opt.palette.color(broken ? QPalette::LinkVisited : QPalette::Text));
@@ -711,7 +720,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_homeFavorites->setDefaultDropAction(Qt::MoveAction);
     m_homeFavorites->setContextMenuPolicy(Qt::CustomContextMenu);
     m_homeFavorites->setIconSize(QSize(48, 48));
-    m_homeFavorites->setGridSize(QSize(180, 84));
+    m_homeFavorites->setGridSize(QSize(180, 100));
     m_homeFavorites->setSpacing(8);
     m_homeFavorites->setFocusPolicy(Qt::StrongFocus);
     m_homeFavorites->setItemDelegate(new FavoriteDelegate(m_homeFavorites));
