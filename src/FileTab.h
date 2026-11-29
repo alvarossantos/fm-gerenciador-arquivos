@@ -116,6 +116,7 @@ private slots:
     void rebuildPlaces();
     void toggleFavoritesSection();
     void showPlacesContextMenu(const QPoint &pos);
+    void applyFavoriteOrder();
 
 private:
     QAbstractItemView *currentView() const;
@@ -195,4 +196,5 @@ private:
     UiPreferences m_ui;
     FavoritesModel *m_favorites = nullptr;
     bool m_favoritesCollapsed = false;
+    bool m_rebuilding = false;
 };

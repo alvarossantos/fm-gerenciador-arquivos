@@ -642,9 +642,15 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_places->setIconSize(QSize(20, 20));
     m_places->setItemDelegate(new FavoriteDelegate(m_places));
     m_places->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_places->setDragEnabled(true);
+    m_places->setAcceptDrops(true);
+    m_places->setDragDropMode(QAbstractItemView::InternalMove);
+    m_places->setDefaultDropAction(Qt::MoveAction);
     m_places->installEventFilter(this);
     connect(m_places, &QListWidget::customContextMenuRequested, this,
             [this](const QPoint &pos) { showPlacesContextMenu(pos); });
+    connect(m_places->model(), &QAbstractItemModel::rowsMoved, this,
+            [this] { applyFavoriteOrder(); });
 
     struct PlaceItem { QString label; QString path; QString icon; };
     QVector<PlaceItem> places;
@@ -972,6 +978,7 @@ void FileTab::toggleFavoritesSection()
 void FileTab::rebuildPlaces()
 {
     const QSignalBlocker blocker(m_places);
+    m_rebuilding = true;
 
     struct Entry { QIcon icon; QString label; QString path; };
     QVector<Entry> entries;
@@ -989,14 +996,16 @@ void FileTab::rebuildPlaces()
         auto *it = new QListWidgetItem(label, m_places);
         it->setData(PlaceSectionRole, QStringLiteral("section"));
         it->setData(PlaceGroupRole, group);
-        it->setFlags(it->flags() & ~Qt::ItemIsSelectable);
+        it->setFlags(it->flags() & ~(Qt::ItemIsSelectable | Qt::ItemIsDragEnabled
+                                     | Qt::ItemIsDropEnabled));
         return it;
     };
     const auto addControl = [this](const QString &label, const QString &group) {
         auto *it = new QListWidgetItem(label, m_places);
         it->setData(PlaceSectionRole, QStringLiteral("control"));
         it->setData(PlaceGroupRole, group);
-        it->setFlags(it->flags() & ~Qt::ItemIsSelectable);
+        it->setFlags(it->flags() & ~(Qt::ItemIsSelectable | Qt::ItemIsDragEnabled
+                                     | Qt::ItemIsDropEnabled));
         return it;
     };
 
@@ -1006,6 +1015,7 @@ void FileTab::rebuildPlaces()
         auto *it = new QListWidgetItem(entry.icon, entry.label, m_places);
         it->setData(Qt::UserRole, entry.path);
         it->setData(PlaceGroupRole, QStringLiteral("places"));
+        it->setFlags(it->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled));
     }
     addSection(tr("Da aba"), QStringLiteral("tab"));
     if (compact) {
@@ -1024,6 +1034,7 @@ void FileTab::rebuildPlaces()
             it->setData(FavoriteIndexRole, i);
             it->setData(PlaceGroupRole, compact ? QStringLiteral("favorites") : QStringLiteral("tab"));
             it->setToolTip(available ? favorite.path : tr("Caminho indisponível: %1").arg(favorite.path));
+            it->setFlags(it->flags() | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
             if (!available)
                 it->setFlags(it->flags() & ~Qt::ItemIsEnabled);
         }
@@ -1053,6 +1064,21 @@ void FileTab::rebuildPlaces()
         }
         m_places->item(i)->setHidden(hidden);
     }
+    m_rebuilding = false;
+}
+
+void FileTab::applyFavoriteOrder()
+{
+    if (m_rebuilding || !m_favorites)
+        return;
+    QVector<int> order;
+    for (int i = 0; i < m_places->count(); ++i) {
+        const QVariant index = m_places->item(i)->data(FavoriteIndexRole);
+        if (index.isValid())
+            order.append(index.toInt());
+    }
+    if (!order.isEmpty())
+        m_favorites->reorder(order);
 }
 
 void FileTab::applyUiPreferences(const UiPreferences &prefs)
