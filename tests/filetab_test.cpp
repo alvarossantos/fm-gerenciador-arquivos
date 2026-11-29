@@ -15,6 +15,7 @@
 #include <QDir>
 #include <QEvent>
 #include <QFileSystemModel>
+#include <QGuiApplication>
 #include <QHash>
 #include <QHeaderView>
 #include <QImage>
@@ -26,6 +27,7 @@
 #include <QListView>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPainter>
 #include <QPalette>
 #include <QPixmap>
@@ -44,6 +46,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTreeView>
+#include <QUrl>
 
 #include "FavoritesModel.h"
 #include "FileTab.h"
@@ -411,6 +414,8 @@ private slots:
     void homeTabFocusOrderReachesAddButtonAndLocations();
     void homeKeyboardEditsFavorites();
     void homeFavoriteContextMenuHasFavoriteActions();
+    void ctrlVInHomeDoesNotRequestOperation();
+    void newFolderActionInHomeDoesNotCreateDirectory();
     void homeAddButtonAddsFavoriteWithHook();
     void homeLocationsOnlyShowExistingPlaces();
     void homeRebuildsOnModelMutation();
@@ -3830,6 +3835,69 @@ void FileTabTest::homeFavoriteContextMenuHasFavoriteActions()
     QVERIFY(labels.contains(QStringLiteral("Mover para cima")));
     QVERIFY(labels.contains(QStringLiteral("Corrigir caminho…")));
     QVERIFY(labels.contains(QStringLiteral("Remover favorito")));
+}
+
+void FileTabTest::ctrlVInHomeDoesNotRequestOperation()
+{
+    QTemporaryDir dir;
+    const QString root = QDir(dir.path()).filePath(QStringLiteral("root"));
+    const QString sourceDir = QDir(dir.path()).filePath(QStringLiteral("origem"));
+    QVERIFY(QDir().mkpath(root));
+    QVERIFY(QDir().mkpath(sourceDir));
+    const QString source = QDir(sourceDir).filePath(QStringLiteral("origem.txt"));
+    { QFile f(source); QVERIFY(f.open(QIODevice::WriteOnly)); QVERIFY(f.write("x") > 0); }
+    const QString sentinel = QDir(root).filePath(QStringLiteral("destino.txt"));
+    { QFile f(sentinel); QVERIFY(f.open(QIODevice::WriteOnly)); QVERIFY(f.write("antes") > 0); }
+
+    const auto snapshot = [root] {
+        QStringList out;
+        for (const QString &name : QDir(root).entryList(QDir::Files, QDir::Name)) {
+            QFile f(QDir(root).filePath(name));
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            out << name + QLatin1Char(':') + QString::fromUtf8(f.readAll());
+        }
+        return out;
+    };
+    const QStringList before = snapshot();
+
+    FileTab tab(root);
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    tab.activateWindow();
+    QSignalSpy ops(&tab, &FileTab::operationRequested);
+    QSignalSpy status(&tab, &FileTab::statusMessage);
+
+    auto *mime = new QMimeData;
+    mime->setUrls({QUrl::fromLocalFile(source)});
+    QGuiApplication::clipboard()->setMimeData(mime);
+
+    QVERIFY(tab.goTo(FileTab::HomeRoute));
+    QTest::keyClick(&tab, Qt::Key_V, Qt::ControlModifier);
+    QCOMPARE(ops.count(), 0);
+    QCOMPARE(snapshot(), before);  // destino real intacto
+    QVERIFY(!status.isEmpty());
+}
+
+void FileTabTest::newFolderActionInHomeDoesNotCreateDirectory()
+{
+    QTemporaryDir dir;
+    const QString root = QDir(dir.path()).filePath(QStringLiteral("root"));
+    QVERIFY(QDir().mkpath(root));
+    FileTab tab(root);
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    QVERIFY(tab.goTo(FileTab::HomeRoute));
+    auto *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    // RED: a ação ainda abre o diálogo; aceitar o nome evita travar o teste e
+    // deixa a falha ser a criação indevida da pasta.
+    runMenuAction(QStringList{QStringLiteral("Novo"), QStringLiteral("Pasta…")}, {},
+                  [root] {
+                      acceptName(QStringLiteral("pasta-criada"));
+                      QVERIFY(!QDir(root).exists(QStringLiteral("pasta-criada")));
+                  });
+    openContextMenu(view);
 }
 
 void FileTabTest::homeAddButtonAddsFavoriteWithHook()

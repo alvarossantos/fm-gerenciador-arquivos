@@ -1060,6 +1060,14 @@ bool FileTab::goTo(const QString &path, bool addHistory)
     return true;
 }
 
+bool FileTab::blockHomeAction()
+{
+    if (!isHome())
+        return false;
+    emit statusMessage(tr("Ação indisponível no Início"));
+    return true;
+}
+
 void FileTab::refreshModel()
 {
     auto *oldModel = m_model;
@@ -1132,6 +1140,8 @@ void FileTab::forward()
 
 void FileTab::up()
 {
+    if (blockHomeAction())
+        return;
     QDir d(m_path);
     if (d.cdUp())
         goTo(d.absolutePath());
@@ -2152,6 +2162,8 @@ void FileTab::copyPathsToClipboard(const QStringList &paths)
 
 void FileTab::paste()
 {
+    if (blockHomeAction())
+        return;
     const QMimeData *md = QGuiApplication::clipboard()->mimeData();
     if (!md || !md->hasUrls())
         return;
@@ -2216,6 +2228,8 @@ void FileTab::paste()
 
 void FileTab::trashSelected(const QStringList &paths)
 {
+    if (blockHomeAction())
+        return;
     int ok = 0, fail = 0;
     for (const QString &p : paths)
         QFile::moveToTrash(p) ? ++ok : ++fail;
@@ -2226,6 +2240,8 @@ void FileTab::trashSelected(const QStringList &paths)
 
 void FileTab::deleteSelected(const QStringList &paths)
 {
+    if (blockHomeAction())
+        return;
     if (paths.isEmpty())
         return;
     const auto r = QMessageBox::warning(
@@ -2243,6 +2259,8 @@ void FileTab::deleteSelected(const QStringList &paths)
 
 void FileTab::renameCurrent(const QString &path)
 {
+    if (blockHomeAction())
+        return;
     if (path.isEmpty())
         return;
     const QModelIndex src = m_model->index(path);
@@ -2255,6 +2273,8 @@ void FileTab::renameCurrent(const QString &path)
 
 void FileTab::showProperties(const QString &path)
 {
+    if (blockHomeAction())
+        return;
     auto *dialog = new PropertiesDialog(path, m_ui, this);
     dialog->show();
     if (propertiesDialogHook)
@@ -2263,6 +2283,8 @@ void FileTab::showProperties(const QString &path)
 
 void FileTab::openTerminal(const QString &dir)
 {
+    if (blockHomeAction())
+        return;
     const QString program = terminalProgram();
     if (program.isEmpty()) {
         emit statusMessage(tr("Nenhum terminal disponível"));
@@ -2283,6 +2305,8 @@ void FileTab::openTerminal(const QString &dir)
 
 void FileTab::newFolder()
 {
+    if (blockHomeAction())
+        return;
     bool ok = false;
     const QString name = QInputDialog::getText(this, tr("Nova pasta"), tr("Nome:"), QLineEdit::Normal,
                                                tr("Nova pasta"), &ok).trimmed();
@@ -2302,6 +2326,8 @@ void FileTab::newFolder()
 
 void FileTab::newFile(const QString &suggested, const QString &content, bool executable)
 {
+    if (blockHomeAction())
+        return;
     bool ok = false;
     const QString name = QInputDialog::getText(this, tr("Novo arquivo"), tr("Nome:"), QLineEdit::Normal,
                                                suggested, &ok).trimmed();
@@ -2330,6 +2356,8 @@ void FileTab::newFile(const QString &suggested, const QString &content, bool exe
 
 void FileTab::newFromTemplate(const QString &templatePath)
 {
+    if (blockHomeAction())
+        return;
     const QString dst = uniquePath(m_path, QFileInfo(templatePath).fileName());
     if (copyRecursive(templatePath, dst))
         emit statusMessage(tr("Criado: %1").arg(QFileInfo(dst).fileName()));
@@ -2410,6 +2438,8 @@ QProcess *FileTab::runBsdtar(const QStringList &args, const QString &okMessage,
 
 void FileTab::compress(const QStringList &paths)
 {
+    if (blockHomeAction())
+        return;
     if (paths.isEmpty())
         return;
     const QStringList formats{"zip", "tar.gz", "tar.xz", "tar.zst", "tar.bz2", "7z"};
@@ -2527,6 +2557,8 @@ void FileTab::compress(const QStringList &paths)
 
 void FileTab::extract(const QString &archive, bool intoFolder)
 {
+    if (blockHomeAction())
+        return;
     const QString destDir = m_path;
     QString dest = destDir;
     if (intoFolder) {

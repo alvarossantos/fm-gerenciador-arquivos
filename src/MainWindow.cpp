@@ -365,7 +365,10 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     escEdit->setContext(Qt::WidgetShortcut);
     connect(escEdit, &QShortcut::activated, this, &MainWindow::endPathEdit);
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, &MainWindow::closeTab);
-    connect(m_tabs, &QTabWidget::currentChanged, this, [this] { endPathEdit(); });
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this] {
+        endPathEdit();
+        syncToolbar();
+    });
     connect(m_tabs, &QTabWidget::currentChanged, this, &MainWindow::syncSortActions);
 
     connect(&m_operations, &OperationsManager::batchFinished, this,
@@ -492,6 +495,7 @@ void MainWindow::syncToolbar()
         return;
     m_back->setEnabled(t->canGoBack());
     m_forward->setEnabled(t->canGoForward());
+    m_up->setEnabled(!t->isHome());
     m_pathEdit->setText(t->currentPath());
     setWindowTitle(QStringLiteral("%1 — fm")
                        .arg(t->isHome() ? tr("Início") : t->currentPath()));

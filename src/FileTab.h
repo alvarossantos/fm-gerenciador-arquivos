@@ -121,6 +121,7 @@ signals:
 
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override;
+    bool blockHomeAction();
 
 private slots:
     void rebuildPlaces();

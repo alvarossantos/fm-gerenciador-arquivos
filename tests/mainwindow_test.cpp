@@ -463,6 +463,7 @@ private slots:
     void homeRouteUpdatesToolbarAndBreadcrumb();
     void newTabAndWindowFromHomeUseRealDirectory();
     void favoritesSyncBetweenHomeSidebarAndTabs();
+    void upActionIsDisabledOnHome();
     void placesHighlightFollowsGoToBackForward();
     void placesHighlightUsesAncestorRules();
     void placesHighlightRejectsPrefixCollision();
@@ -3631,6 +3632,25 @@ void MainWindowTest::favoritesSyncBetweenHomeSidebarAndTabs()
         QCOMPARE(favorites, 1);
     }
     QVERIFY(changed.count() > 0);
+}
+
+void MainWindowTest::upActionIsDisabledOnHome()
+{
+    QTemporaryDir dir;
+    TempConfig config;
+    MainWindow w(dir.path());
+    QAction *up = findAction(&w, QStringLiteral("Subir"));
+    QVERIFY(up);
+    QVERIFY(up->isEnabled());
+    auto *places = w.findChild<QListWidget *>(QStringLiteral("places"));
+    places->setCurrentRow(0);
+    emit places->itemClicked(places->item(0));
+    auto *tab = qobject_cast<FileTab *>(w.findChild<QTabWidget *>()->currentWidget());
+    QVERIFY(tab->isHome());
+    QVERIFY(!up->isEnabled());
+    up->trigger();        // trigger() ignora enabled
+    tab->up();            // exercita o guard da aba diretamente
+    QVERIFY(tab->isHome());
 }
 
 QTEST_MAIN(MainWindowTest)
