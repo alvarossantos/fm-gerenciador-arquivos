@@ -824,6 +824,10 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
                 emit customizeRequested();
             return;
         }
+        if (it->data(Qt::UserRole).toString() == HomeRoute) {
+            goTo(HomeRoute);
+            return;
+        }
         if (it->data(FavoriteIndexRole).isValid()) {
             const QString path = it->data(Qt::UserRole).toString();
             if (!QDir(path).exists()) {
@@ -933,6 +937,18 @@ QStringList FileTab::selectedPaths() const
 
 void FileTab::updatePlacesSelection()
 {
+    if (isHome()) {
+        for (int i = 0; i < m_places->count(); ++i) {
+            if (m_places->item(i)->data(PlaceGroupRole).toString() == QStringLiteral("home")) {
+                m_places->setCurrentItem(m_places->item(i));
+                return;
+            }
+        }
+        m_places->setCurrentItem(nullptr);
+        m_places->clearSelection();
+        return;
+    }
+
     const QString current = QDir::cleanPath(m_path);
     const QStringList currentParts = current.split(QLatin1Char('/'), Qt::SkipEmptyParts);
 
@@ -1147,8 +1163,10 @@ void FileTab::rebuildPlaces()
         if (it->data(PlaceSectionRole).isValid() || it->data(FavoriteIndexRole).isValid())
             continue;
         const QString path = it->data(Qt::UserRole).toString();
-        if (!path.isEmpty())
-            entries.append({it->icon(), it->text(), path});
+        if (path.isEmpty() || path == HomeRoute
+            || it->data(PlaceGroupRole).toString() == QStringLiteral("home"))
+            continue;
+        entries.append({it->icon(), it->text(), path});
     }
 
     m_places->clear();
@@ -1172,6 +1190,12 @@ void FileTab::rebuildPlaces()
     };
 
     const bool compact = m_ui.preset == UiPreset::Compact;
+    auto *home = new QListWidgetItem(
+        QIcon::fromTheme(QStringLiteral("go-home"), QIcon::fromTheme(QStringLiteral("user-home"))),
+        tr("Início"), m_places);
+    home->setData(Qt::UserRole, HomeRoute);
+    home->setData(PlaceGroupRole, QStringLiteral("home"));
+    home->setFlags(home->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled));
     addSection(tr("Lugares"), QStringLiteral("places"));
     for (const Entry &entry : entries) {
         auto *it = new QListWidgetItem(entry.icon, entry.label, m_places);

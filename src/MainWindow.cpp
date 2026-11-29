@@ -210,7 +210,8 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     newWindowAct->setObjectName(QStringLiteral("newWindowAction"));
     newWindowAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_N));
     connect(newWindowAct, &QAction::triggered, this, [this] {
-        const QString path = currentTab() ? currentTab()->currentPath() : QDir::homePath();
+        const FileTab *tab = currentTab();
+        const QString path = tab ? tab->currentDirectory() : QDir::homePath();
         QStringList args{path};
         if (!m_themeFile.isEmpty())
             args << QStringLiteral("--theme-file") << m_themeFile;
@@ -385,7 +386,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     // "Nova aba" abre na pasta da aba atual
     connect(m_newTabAct, &QAction::triggered, this, [this] {
         const FileTab *t = currentTab();
-        addTab(t ? t->currentPath() : QDir::homePath());
+        addTab(t ? t->currentDirectory() : QDir::homePath());
     });
 
     auto choosePreset = [this](UiPreset preset) { applyUiPreferences(defaultUiPreferences(preset)); };
@@ -445,7 +446,8 @@ FileTab *MainWindow::addTab(const QString &path)
     connect(tab, &FileTab::pathChanged, this, [this, tab](const QString &p) {
         if (tab == currentTab()) {
             m_pathEdit->setText(p);
-            setWindowTitle(QStringLiteral("%1 — fm").arg(p));
+            setWindowTitle(QStringLiteral("%1 — fm")
+                               .arg(p == FileTab::HomeRoute ? tr("Início") : p));
             rebuildBreadcrumb();
             syncToolbar();
         }
@@ -491,7 +493,8 @@ void MainWindow::syncToolbar()
     m_back->setEnabled(t->canGoBack());
     m_forward->setEnabled(t->canGoForward());
     m_pathEdit->setText(t->currentPath());
-    setWindowTitle(QStringLiteral("%1 — fm").arg(t->currentPath()));
+    setWindowTitle(QStringLiteral("%1 — fm")
+                       .arg(t->isHome() ? tr("Início") : t->currentPath()));
 }
 
 void MainWindow::syncToolbarActions()
@@ -745,6 +748,20 @@ void MainWindow::rebuildBreadcrumb()
     const FileTab *tab = currentTab();
     if (!tab)
         return;
+
+    if (tab->isHome()) {
+        auto *b = new QToolButton(m_pathBar);
+        b->setObjectName(QStringLiteral("breadcrumbButton"));
+        b->setProperty("path", FileTab::HomeRoute);
+        b->setToolTip(FileTab::HomeRoute);
+        b->setText(tr("Início"));
+        b->setAutoRaise(true);
+        b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        connect(b, &QToolButton::clicked, this,
+                [this, b] { navigateBreadcrumb(b->property("path").toString()); });
+        m_pathLayout->addWidget(b);
+        return;
+    }
 
     struct Segment { QString path; QString label; };
     QVector<Segment> segments{{QStringLiteral("/"), QStringLiteral("/")}};
