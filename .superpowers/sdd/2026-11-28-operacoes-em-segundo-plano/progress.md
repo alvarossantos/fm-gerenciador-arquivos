@@ -35,5 +35,9 @@ Terceira rodada de feedback do PR #23 (branch `feat/operacoes-em-segundo-plano`,
   permanece com a edição feita pelo hook — comportamento correto de preservação.
 - **Gates locais:** Debug 7/7 (12,17s), Release 7/7 (11,64s), `warning:` = 0,
   `git diff --check` limpo, `operations_test` 51/51, `mainwindow_test` 47/47.
-- **Pendente:** re-revisão escopada, commit, push e atualização do corpo do PR
+- **Re-revisão escopada (`0886388..6f65c4d`):** 0 Critical, 0 Important,
+  bloqueio de perda de dados `ADDRESSED`, nenhuma regressão nova. Dois refinamentos
+  de teste aplicados: `QVERIFY(!restored)` prova o abort pré-publicação e o caso
+  em pasta passou a usar `tree/sub/file.bin` (profundidade ≥ 2).
+- **Pendente:** novo commit com os refinamentos, push e atualização do corpo do PR
   #23. Sem merge até aprovação explícita.

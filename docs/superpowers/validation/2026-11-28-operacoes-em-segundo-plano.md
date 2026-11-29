@@ -75,9 +75,12 @@ não seria honesto se nada tivesse sido publicado.
   publicação e com a origem preservada na versão alterada.
 - `copiedBytesDivergenceBeforePublishPreservesSource` e
   `copiedBytesDivergenceInsideDirectoryPreservesSource` reproduzem o caso do
-  feedback: edição no segundo bloco durante a cópia, restauração de conteúdo e
-  `mtime` no hook de verificação, origem e irmãos preservados, nenhum destino
-  publicado e nenhum resíduo `.fm-op-*`.
+  feedback: edição no segundo bloco durante a cópia e hook de restauração de
+  conteúdo/`mtime` instalado para o caminho antigo — acionado no RED, não no
+  GREEN. Os testes assertam `!restored` (prova de que o abort ocorreu antes da
+  verificação pós-publicação), origem e irmãos preservados na versão editada,
+  nenhum destino publicado e nenhum resíduo `.fm-op-*`. O caso em pasta usa
+  `tree/sub/file.bin` para cobrir profundidade ≥ 2 na composição da chave.
 
 ## EXDEV injetado vs. verificação real
 
@@ -91,7 +94,7 @@ acrescentados na rodada de feedback:
 |---|---|
 | `exdevInjectedPublishesBeforeRemovingSource` | ordem exata `publish(temp,final)` antes de `remove(source)` |
 | `sourceRewrittenWithSameSizeAndMtimeKeepsBoth` | substituição com mesmo tamanho/`mtime` detectada por SHA-256 nos bytes copiados, antes da publicação; origem preservada |
-| `copiedBytesDivergenceBeforePublishPreservesSource` / `copiedBytesDivergenceInsideDirectoryPreservesSource` | edição no segundo bloco com origem restaurada; divergência nos bytes copiados aborta antes da publicação, inclusive dentro de pasta |
+| `copiedBytesDivergenceBeforePublishPreservesSource` / `copiedBytesDivergenceInsideDirectoryPreservesSource` | edição no segundo bloco com origem restaurada no RED; divergência nos bytes copiados aborta antes da publicação, inclusive em `tree/sub/file.bin` |
 | `folderGainsFileDuringCopyKeepsBoth` | arquivo acrescentado à pasta durante a cópia; origem preservada |
 | `exdevWithChangedSourceKeepsBoth` | verificação da origem antes da remoção; sem remoção quando falha |
 | `removalFailureAfterPublishReportsExactMessage` | publicação concluída + falha de remoção com a mensagem exata e `SourceRemovalIncomplete` |
@@ -162,11 +165,11 @@ git diff --check
 ```
 
 - Debug: build limpo e **7/7 alvos**, `100% tests passed out of 7`, `Total Test
-  time (real) = 12.17 sec`.
+  time (real) = 12.13 sec`.
 - Release: terminou em `[100%] Built target operations_test`, sem erros;
   `grep -c 'warning:' /tmp/fm8-feedback-release.log` imprimiu **`0`**.
 - `ctest` Release: **7/7 alvos**, `100% tests passed out of 7`, `Total Test time
-  (real) = 11.64 sec` (`operations_test` 51 slots, `mainwindow_test` 47 slots).
+  (real) = 11.31 sec` (`operations_test` 51 slots, `mainwindow_test` 47 slots).
 - `git diff --check`: saída vazia, exit `0`.
 - `FM_CROSS_FS_TEST=1` não foi executado nesta rodada; verificação externa do
   solicitante registrada acima.

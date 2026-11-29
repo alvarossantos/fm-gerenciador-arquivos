@@ -1394,6 +1394,7 @@ void OperationsTest::copiedBytesDivergenceBeforePublishPreservesSource()
     run->thread.wait(5000);
 
     QVERIFY2(editedDuringCopy, "a origem nao foi alterada durante a copia");
+    QVERIFY(!restored); // abortou antes da verificacao pos-publicacao
     const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
     QCOMPARE(results.size(), 1);
     QCOMPARE(results.at(0).status, FileOps::Status::Failed);
@@ -1414,9 +1415,10 @@ void OperationsTest::copiedBytesDivergenceInsideDirectoryPreservesSource()
     QVERIFY(dstRoot.isValid());
 
     const QString srcDir = srcRoot.filePath(QStringLiteral("tree"));
-    QVERIFY(QDir().mkpath(srcDir));
-    const QString srcFile = srcDir + QStringLiteral("/file.bin");
-    const QString sibling = srcDir + QStringLiteral("/sibling.bin");
+    const QString nestedDir = srcDir + QStringLiteral("/sub");
+    QVERIFY(QDir().mkpath(nestedDir));
+    const QString srcFile = nestedDir + QStringLiteral("/file.bin");
+    const QString sibling = nestedDir + QStringLiteral("/sibling.bin");
     const int chunkSize = 1024 * 1024;
     const QByteArray original(chunkSize + 32, 'A');
     QVERIFY(writePayload(srcFile, original));
@@ -1479,6 +1481,7 @@ void OperationsTest::copiedBytesDivergenceInsideDirectoryPreservesSource()
     run->thread.wait(5000);
 
     QVERIFY2(editedDuringCopy, "a origem nao foi alterada durante a copia");
+    QVERIFY(!restored); // abortou antes da verificacao pos-publicacao
     const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
     QCOMPARE(results.size(), 1);
     QCOMPARE(results.at(0).status, FileOps::Status::Failed);
