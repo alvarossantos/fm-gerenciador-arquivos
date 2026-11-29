@@ -99,10 +99,12 @@ de +4,0 ms em relação ao baseline. Load no início/fim: A 0,41 → 1,48;
 B 1,37 → 2,40; governor `powersave`. Logs: `bench-paired.log` e
 `bench-paired-reversed.log`.
 
-**Decisão pendente:** a primeira bateria de uma sessão ainda pode exceder
-180 ms conforme a posição de execução, e o baseline apresenta o mesmo
-comportamento. A exceção depende de aceite explícito; não foi aprovada
-automaticamente.
+**Aceite explícito do usuário (29/11):** aprovado o regime aquecido como
+critério de fechamento do bench — HEAD ≤ 180 ms nos 13 pares aquecidos e
+Δ mediano +4,0 ms contra o baseline; a primeira bateria da sessão
+(190–200 ms em ambos os binários) fica registrada como artefato de
+posição/aquecimento do ambiente. Gate de performance encerrado por decisão
+explícita, não por presunção.
 
 ## Correções da revisão do PR #25
 
@@ -211,7 +213,8 @@ cartão foi obtida com `Tab`, `Tab`, `Down` (a ordem de foco observada foi
 - Correções da revisão commitadas e publicadas no PR #25.
 - Bench pareado refeito em duas sessões: regime aquecido ≤ 180 ms nos dois
   lados, Δ mediano +4 ms; primeira bateria da sessão oscila 190–200 ms em
-  ambos os binários. Aceite explícito da exceção segue pendente.
+  ambos os binários. Exceção aceita explicitamente pelo usuário; gate
+  encerrado.
 - Gesto manual no Wayland pendente: arraste da alça, ordem na grade/lateral e
   persistência após reiniciar devem ser confirmados pelo usuário (sem
   controle de mouse neste agente e sem novos injetores).
