@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QByteArray>
+#include <QHash>
 #include <QMetaType>
 #include <QMutex>
 #include <QObject>
@@ -95,7 +97,8 @@ signals:
 
 private:
     FileOps::Result copyFileItem(const QString &source, const QString &destination,
-                                 qint64 &doneBytes, qint64 totalBytes, bool keepBothChosen = false);
+                                 qint64 &doneBytes, qint64 totalBytes, bool keepBothChosen = false,
+                                 const QHash<QString, QByteArray> *expectedDigests = nullptr);
     FileOps::Result moveItem(const QString &source, const QString &destination,
                              qint64 &doneBytes, qint64 totalBytes);
 

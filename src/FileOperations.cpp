@@ -605,6 +605,9 @@ struct CopyContext {
     std::function<void(qint64)> addBytes;
     // Chamado quando a publicação encontra EEXIST; escreve o próximo nome livre.
     std::function<bool(const QString &, QString *)> retryDestination;
+    // Digest esperado dos bytes copiados, indexado pelo caminho absoluto da origem.
+    // Preenchido apenas em movimentações EXDEV, a partir do snapshot inicial.
+    QHash<QString, QByteArray> expectedCopiedDigests;
     QVector<PendingDir> dirs;
     int depth = 0;
     QString warnings;
@@ -764,6 +767,7 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
         }
         captureEntryIdentity();
 
+        QCryptographicHash copiedHash(QCryptographicHash::Sha256);
         QByteArray buf;
         buf.resize(1024 * 1024);
         while (!in.atEnd()) {
@@ -785,6 +789,7 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
                 }
                 written += w;
             }
+            copiedHash.addData(QByteArrayView(buf.constData(), int(n)));
             if (!out.flush()) {
                 r.detail = out.errorString();
                 return r;
@@ -812,6 +817,17 @@ FileOps::Result copyEntry(const QString &source, const QString &destination, Cop
         times[0].tv_nsec = UTIME_OMIT; // decisão da spec: não preservar atime
         if (::utimensat(AT_FDCWD, tempEncoded.constData(), times, 0) != 0)
             addMtimeWarning(ctx, source);
+
+        // A origem pode ter voltado ao estado do snapshot após a cópia. Comparar os
+        // bytes efetivamente gravados evita publicar uma versão divergente e, por
+        // consequência, apagar a origem com o conteúdo correto.
+        const auto expectedDigest = ctx.expectedCopiedDigests.constFind(source);
+        if (expectedDigest != ctx.expectedCopiedDigests.constEnd()
+            && copiedHash.result() != expectedDigest.value()) {
+            r.status = FileOps::Status::Failed;
+            r.detail = kChangedMessage;
+            return r;
+        }
     }
 
     if (ctx.canceled && ctx.canceled()) {
@@ -1023,7 +1039,8 @@ void BatchWorker::run()
 }
 
 FileOps::Result BatchWorker::copyFileItem(const QString &source, const QString &destination,
-                                          qint64 &doneBytes, qint64 totalBytes, bool keepBothChosen)
+                                          qint64 &doneBytes, qint64 totalBytes, bool keepBothChosen,
+                                          const QHash<QString, QByteArray> *expectedDigests)
 {
     // Recusar antes de resolveConflict() e antes de qualquer temporário, inclusive com destino via link.
     const QString containment = containmentError(source, destination, true);
@@ -1058,6 +1075,8 @@ FileOps::Result BatchWorker::copyFileItem(const QString &source, const QString &
 
     CollisionState collision{resolution.keepBoth, false, false};
     CopyContext ctx;
+    if (expectedDigests)
+        ctx.expectedCopiedDigests = *expectedDigests;
     ctx.canceled = [this] { return isCanceled(); };
     ctx.addBytes = [this, &doneBytes, totalBytes](qint64 n) {
         doneBytes += n;
@@ -1218,8 +1237,16 @@ FileOps::Result BatchWorker::moveItem(const QString &source, const QString &dest
             return r;
         }
 
+        QHash<QString, QByteArray> expectedDigests;
+        for (const EntrySnapshot &entry : snapshot.entries) {
+            if (entry.type != S_IFREG)
+                continue;
+            const QString path = entry.relative.isEmpty() ? source : QDir(source).filePath(entry.relative);
+            expectedDigests.insert(path, entry.digest);
+        }
+
         FileOps::Result copyRes = copyFileItem(source, target, doneBytes, totalBytes,
-                                               collision.keepBoth);
+                                               collision.keepBoth, &expectedDigests);
         if (copyRes.status != FileOps::Status::Done) {
             copyRes.source = source;
             return copyRes;

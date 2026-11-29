@@ -51,6 +51,34 @@ Dois achados corrigidos com TDD:
    descritor, não com `chmod()` por caminho. A janela curta de `0700` na raiz
    publicada permanece documentada (identidade vs. janela são problemas
    distintos).
+
+## Rodada de feedback do PR #23 (HEAD de partida `0886388`)
+
+**Bloqueio de perda de dados — corrigido com TDD.** `collectSnapshot()` já
+calculava o SHA-256 da origem no início e `verifySourceUnchanged()` recalculava
+a origem antes da remoção, mas o loop de cópia nunca media os bytes efetivamente
+gravados. Se a origem era alterada no segundo bloco e restaurada (conteúdo +
+`mtime`) antes da verificação, o digest da origem batia, o destino ficava com a
+versão alterada e a origem era apagada.
+
+`copyEntry()` agora acumula SHA-256 dos bytes lidos/gravados em cada arquivo
+regular e compara com o digest do snapshot **antes da publicação**. A chave do
+mapa é `QDir(source).filePath(entry.relative)`, exatamente o caminho passado à
+chamada recursiva de `copyEntry()`, em qualquer profundidade. Divergência aborta
+com `FileOps::Status::Failed` e detail exato `Origem alterada durante a cópia`:
+nada é publicado, a origem permanece e a URL continua no recorte (o clipboard
+remove apenas `Done`). `PublishedSourceChanged` fica reservado para falha da
+verificação pós-publicação, cujo texto no painel (`publicado com origem alterada`)
+não seria honesto se nada tivesse sido publicado.
+
+- `sourceRewrittenWithSameSizeAndMtimeKeepsBoth` passou a esperar `Failed`, sem
+  publicação e com a origem preservada na versão alterada.
+- `copiedBytesDivergenceBeforePublishPreservesSource` e
+  `copiedBytesDivergenceInsideDirectoryPreservesSource` reproduzem o caso do
+  feedback: edição no segundo bloco durante a cópia, restauração de conteúdo e
+  `mtime` no hook de verificação, origem e irmãos preservados, nenhum destino
+  publicado e nenhum resíduo `.fm-op-*`.
+
 ## EXDEV injetado vs. verificação real
 
 A suíte padrão é determinística: `setPublishHookForTests()` devolve `false` com
@@ -62,7 +90,8 @@ acrescentados na rodada de feedback:
 | Teste | O que a injeção cobre |
 |---|---|
 | `exdevInjectedPublishesBeforeRemovingSource` | ordem exata `publish(temp,final)` antes de `remove(source)` |
-| `sourceRewrittenWithSameSizeAndMtimeKeepsBoth` | substituição com mesmo tamanho/`mtime` detectada por SHA-256; origem preservada |
+| `sourceRewrittenWithSameSizeAndMtimeKeepsBoth` | substituição com mesmo tamanho/`mtime` detectada por SHA-256 nos bytes copiados, antes da publicação; origem preservada |
+| `copiedBytesDivergenceBeforePublishPreservesSource` / `copiedBytesDivergenceInsideDirectoryPreservesSource` | edição no segundo bloco com origem restaurada; divergência nos bytes copiados aborta antes da publicação, inclusive dentro de pasta |
 | `folderGainsFileDuringCopyKeepsBoth` | arquivo acrescentado à pasta durante a cópia; origem preservada |
 | `exdevWithChangedSourceKeepsBoth` | verificação da origem antes da remoção; sem remoção quando falha |
 | `removalFailureAfterPublishReportsExactMessage` | publicação concluída + falha de remoção com a mensagem exata e `SourceRemovalIncomplete` |
@@ -111,6 +140,7 @@ fora do escopo desta rodada.
 | 5 — integração | `FileTab` assíncrono, dock no `MainWindow`, `closeEvent`/shutdown | `operations_test` 34/34; `mainwindow_test` 45/45; suíte 7/7 |
 | 6 — aceite | lote misto `Done`/`Skipped`/`Canceled` com resumo por item após trocar de aba; EXDEV opt-in | `operations_test` 36/36; suíte 7/7 (gate Release) |
 | feedback do PR #23 | remoção delimitada pelo snapshot, área privada por entrada, status `SourceRemovalIncomplete` | `operations_test` 45/45; `mainwindow_test` 45/45; suíte 7/7 (Debug e Release) |
+| feedback do PR #23 (rodada 3) | digest dos bytes copiados comparado com o snapshot antes da publicação | `operations_test` 51/51; `mainwindow_test` 47/47; suíte 7/7 (Debug e Release) |
 
 O cenário de aceite usa `OperationsManager` + painel real em uma `QMainWindow`
 com `QTabWidget`: o conflito é resolvido por `Skip` no botão do painel e o
@@ -120,9 +150,9 @@ sincronizado com o worker. Após o `batchFinished`, as três linhas de status
 verificadas antes e depois de trocar de aba e voltar, com os arquivos e o
 inventário de temporários conferidos.
 
-## Gate final (rodada de feedback)
+## Gate final (terceira rodada de feedback)
 
-Comandos executados exatamente como no brief, após as três correções:
+Comandos executados após as três correções da terceira rodada:
 
 ```bash
 cmake --build build-debug -j4 && QT_QPA_PLATFORM=offscreen ctest --test-dir build-debug --output-on-failure
@@ -132,11 +162,11 @@ git diff --check
 ```
 
 - Debug: build limpo e **7/7 alvos**, `100% tests passed out of 7`, `Total Test
-  time (real) = 11.03 sec`.
+  time (real) = 12.17 sec`.
 - Release: terminou em `[100%] Built target operations_test`, sem erros;
   `grep -c 'warning:' /tmp/fm8-feedback-release.log` imprimiu **`0`**.
 - `ctest` Release: **7/7 alvos**, `100% tests passed out of 7`, `Total Test time
-  (real) = 11.09 sec` (`operations_test` 45 slots, `mainwindow_test` 45 slots).
+  (real) = 11.64 sec` (`operations_test` 51 slots, `mainwindow_test` 47 slots).
 - `git diff --check`: saída vazia, exit `0`.
 - `FM_CROSS_FS_TEST=1` não foi executado nesta rodada; verificação externa do
   solicitante registrada acima.

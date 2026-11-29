@@ -192,6 +192,8 @@ private slots:
     void exdevWithChangedSourceKeepsBoth();
     void sameInodeEditAfterVerificationPreservesNewSource();
     void publishedDirectoryChmodUsesDescriptorNotPath();
+    void copiedBytesDivergenceBeforePublishPreservesSource();
+    void copiedBytesDivergenceInsideDirectoryPreservesSource();
     void removalFailureAfterPublishReportsExactMessage();
     void samePathMoveIsNoOpAndFolderIntoItselfIsRejected();
     void readOnlyFolderCollisionRemovesStagingWithoutTouchingDestination();
@@ -865,8 +867,8 @@ void OperationsTest::sourceRewrittenWithSameSizeAndMtimeKeepsBoth()
     QVERIFY(rewroteOnce.load());
     const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
     QCOMPARE(results.size(), 1);
-    QCOMPARE(results.at(0).status, FileOps::Status::PublishedSourceChanged);
-    QVERIFY(results.at(0).detail.contains(QStringLiteral("alterada"), Qt::CaseInsensitive));
+    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QCOMPARE(results.at(0).detail, QStringLiteral("Origem alterada durante a cópia"));
 
     struct stat after{};
     QCOMPARE(::stat(QFile::encodeName(child).constData(), &after), 0);
@@ -875,12 +877,7 @@ void OperationsTest::sourceRewrittenWithSameSizeAndMtimeKeepsBoth()
     QCOMPARE(after.st_mtim.tv_nsec, before.st_mtim.tv_nsec);
     QCOMPARE(fileContents(child), rewritten);
 
-    const QString dstDir = dstRoot.filePath(QStringLiteral("same"));
-    const QByteArray copied = fileContents(dstDir + QStringLiteral("/same.bin"));
-    QCOMPARE(copied.size(), payload.size());
-    QVERIFY(copied.startsWith(payload.left(1024 * 1024)));
-    QVERIFY(copied != rewritten);
-    QCOMPARE(fileContents(dstDir + QStringLiteral("/small.txt")), QByteArray("pequeno"));
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("same"))));
     QVERIFY(!removeCalled);
     QVERIFY(!hasLeftoverTemp(dstRoot.path()));
 }
@@ -1326,6 +1323,174 @@ void OperationsTest::publishedDirectoryChmodUsesDescriptorNotPath()
 
     ::chmod(QFile::encodeName(movedAway).constData(), 0700);
     ::chmod(QFile::encodeName(impostor).constData(), 0700);
+}
+
+void OperationsTest::copiedBytesDivergenceBeforePublishPreservesSource()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcFile = srcRoot.filePath(QStringLiteral("file.bin"));
+    const int chunkSize = 1024 * 1024;
+    const QByteArray original(chunkSize + 64, 'A');
+    QVERIFY(writePayload(srcFile, original));
+
+    struct stat before {};
+    QVERIFY(::stat(QFile::encodeName(srcFile).constData(), &before) == 0);
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    int chunks = 0;
+    bool editedDuringCopy = false;
+    setAfterChunkHookForTests([&] {
+        if (chunks++ != 0)
+            return;
+        QFile f(srcFile);
+        if (!f.open(QIODevice::ReadWrite | QIODevice::ExistingOnly))
+            return;
+        if (!f.seek(chunkSize))
+            return;
+        if (f.write(QByteArray(64, 'B')) == 64)
+            editedDuringCopy = true;
+    });
+    const auto resetChunks = qScopeGuard([] { setAfterChunkHookForTests({}); });
+
+    bool restored = false;
+    setVerifySourceHookForTests([&](const QString &) {
+        QFile f(srcFile);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::ExistingOnly))
+            return false;
+        if (f.write(original) != original.size())
+            return false;
+        f.close();
+        if (!restoreTimes(srcFile, before))
+            return false;
+        restored = true;
+        return true; // origem "íntegra": a divergência está nos bytes copiados
+    });
+    const auto resetVerify = qScopeGuard([] { setVerifySourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcFile};
+
+    auto run = prepareWorker(70, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QVERIFY2(editedDuringCopy, "a origem nao foi alterada durante a copia");
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QCOMPARE(results.at(0).detail, QStringLiteral("Origem alterada durante a cópia"));
+    QVERIFY(QFileInfo::exists(srcFile));
+    QByteArray edited = original;
+    edited.replace(chunkSize, 64, QByteArray(64, 'B'));
+    QCOMPARE(fileContents(srcFile), edited);
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("file.bin"))));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
+}
+
+void OperationsTest::copiedBytesDivergenceInsideDirectoryPreservesSource()
+{
+    QTemporaryDir srcRoot;
+    QTemporaryDir dstRoot;
+    QVERIFY(srcRoot.isValid());
+    QVERIFY(dstRoot.isValid());
+
+    const QString srcDir = srcRoot.filePath(QStringLiteral("tree"));
+    QVERIFY(QDir().mkpath(srcDir));
+    const QString srcFile = srcDir + QStringLiteral("/file.bin");
+    const QString sibling = srcDir + QStringLiteral("/sibling.bin");
+    const int chunkSize = 1024 * 1024;
+    const QByteArray original(chunkSize + 32, 'A');
+    QVERIFY(writePayload(srcFile, original));
+    QVERIFY(writePayload(sibling, QByteArray("irmao")));
+
+    struct stat before {};
+    QVERIFY(::stat(QFile::encodeName(srcFile).constData(), &before) == 0);
+
+    int publishes = 0;
+    setPublishHookForTests([&publishes](const QString &, const QString &, int *errorCode) {
+        if (++publishes == 1) {
+            if (errorCode)
+                *errorCode = EXDEV;
+            return false;
+        }
+        return true;
+    });
+    const auto resetPublish = qScopeGuard([] { setPublishHookForTests({}); });
+
+    int chunks = 0;
+    bool editedDuringCopy = false;
+    setAfterChunkHookForTests([&] {
+        if (chunks++ != 0)
+            return;
+        QFile f(srcFile);
+        if (!f.open(QIODevice::ReadWrite | QIODevice::ExistingOnly))
+            return;
+        if (!f.seek(chunkSize))
+            return;
+        if (f.write(QByteArray(32, 'B')) == 32)
+            editedDuringCopy = true;
+    });
+    const auto resetChunks = qScopeGuard([] { setAfterChunkHookForTests({}); });
+
+    bool restored = false;
+    setVerifySourceHookForTests([&](const QString &) {
+        QFile f(srcFile);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::ExistingOnly))
+            return false;
+        if (f.write(original) != original.size())
+            return false;
+        f.close();
+        if (!restoreTimes(srcFile, before))
+            return false;
+        restored = true;
+        return true;
+    });
+    const auto resetVerify = qScopeGuard([] { setVerifySourceHookForTests({}); });
+
+    FileOps::Request req;
+    req.kind = FileOps::Kind::Move;
+    req.destinationDir = dstRoot.path();
+    req.sources = QStringList{srcDir};
+
+    auto run = prepareWorker(71, req);
+    QSignalSpy finishedSpy(run->worker, &BatchWorker::finished);
+    startWorker(*run);
+    QVERIFY(finishedSpy.wait(10000));
+    run->thread.quit();
+    run->thread.wait(5000);
+
+    QVERIFY2(editedDuringCopy, "a origem nao foi alterada durante a copia");
+    const auto results = finishedSpy.at(0).at(1).value<QVector<FileOps::Result>>();
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.at(0).status, FileOps::Status::Failed);
+    QCOMPARE(results.at(0).detail, QStringLiteral("Origem alterada durante a cópia"));
+    QVERIFY(QFileInfo::exists(srcFile));
+    QVERIFY(QFileInfo::exists(sibling));
+    QByteArray edited = original;
+    edited.replace(chunkSize, 32, QByteArray(32, 'B'));
+    QCOMPARE(fileContents(srcFile), edited);
+    QCOMPARE(fileContents(sibling), QByteArray("irmao"));
+    QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("tree"))));
+    QVERIFY(!hasLeftoverTemp(dstRoot.path()));
 }
 
 void OperationsTest::samePathMoveIsNoOpAndFolderIntoItselfIsRejected()
