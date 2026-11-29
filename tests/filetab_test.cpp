@@ -36,6 +36,7 @@
 #include <QMenu>
 #include <QPointer>
 #include <QSignalSpy>
+#include <QStackedWidget>
 #include <QStyle>
 #include <QStyleOptionViewItem>
 #include <QStyledItemDelegate>
@@ -402,6 +403,8 @@ class FileTabTest : public QObject
     Q_OBJECT
 
 private slots:
+    void homeRouteIsNavigableAndRecordedInHistory();
+    void homeRouteDoesNotDuplicateHistory();
     void navigationBackForwardUp();
     void thumbnailIsDeliveredForPng();
     void contextMenuCreateCopyPasteRename();
@@ -3652,6 +3655,44 @@ void FileTabTest::nonModalFromMenu()
     QVERIFY2(md && md->hasUrls(), "Ctrl+C deve copiar com o diálogo aberto");
     QCOMPARE(md->urls().value(0).toLocalFile(), QDir::cleanPath(file));
     dialog->close();
+}
+
+void FileTabTest::homeRouteIsNavigableAndRecordedInHistory()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    FileTab tab(dir.path());
+    QSignalSpy title(&tab, &FileTab::titleChanged);
+    QVERIFY(tab.goTo(FileTab::HomeRoute));
+    QCOMPARE(tab.currentPath(), FileTab::HomeRoute);
+    QVERIFY(tab.isHome());
+    QCOMPARE(tab.currentDirectory(), QDir::cleanPath(dir.path()));
+    QVERIFY(tab.canGoBack());
+    auto *stack = tab.findChild<QStackedWidget *>();
+    QVERIFY(stack);
+    QCOMPARE(stack->currentWidget()->objectName(), QStringLiteral("homePage"));
+    QCOMPARE(title.last().at(0).toString(), QStringLiteral("Início"));
+
+    QVERIFY(tab.goTo(dir.path()));
+    tab.back();
+    QVERIFY(tab.isHome());
+    tab.forward();
+    QCOMPARE(tab.currentPath(), QDir::cleanPath(dir.path()));
+}
+
+void FileTabTest::homeRouteDoesNotDuplicateHistory()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    FileTab tab(dir.path());
+    QVERIFY(tab.goTo(FileTab::HomeRoute));
+    QVERIFY(tab.goTo(FileTab::HomeRoute));
+    QVERIFY(tab.goTo(dir.path()));
+    tab.back();
+    QVERIFY(tab.isHome());
+    QVERIFY(tab.canGoBack());
+    tab.back();
+    QCOMPARE(tab.currentPath(), QDir::cleanPath(dir.path()));
 }
 
 QTEST_MAIN(FileTabTest)

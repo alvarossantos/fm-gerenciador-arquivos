@@ -621,7 +621,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_model->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::AllDirs);
     m_proxy = new ThumbnailProxy(m_model, this);
     connect(m_model, &QFileSystemModel::directoryLoaded, this, [this](const QString &dir) {
-        if (dir == m_path && selectedPaths().isEmpty())
+        if (dir == currentDirectory() && selectedPaths().isEmpty())
             onSelectionChanged();
     });
 
@@ -684,6 +684,9 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_stack = new QStackedWidget;
     m_stack->addWidget(m_tree);
     m_stack->addWidget(m_icons);
+    m_homePage = new QWidget;
+    m_homePage->setObjectName(QStringLiteral("homePage"));
+    m_stack->addWidget(m_homePage);
 
     // ----- painel de lugares -----
     m_places = new FavoritesListWidget;
@@ -814,6 +817,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     sc(QKeySequence(Qt::SHIFT | Qt::Key_Delete), [this] { deleteSelected(selectedPaths()); });
     sc(QKeySequence(Qt::Key_F2), [this] { renameCurrent(pathOf(currentView()->currentIndex())); });
 
+    m_realPath = QDir::cleanPath(startPath);
     goTo(startPath);
 }
 
@@ -899,16 +903,19 @@ void FileTab::updatePlacesSelection()
 
 bool FileTab::goTo(const QString &path, bool addHistory)
 {
+    const bool home = path == HomeRoute;
     const QFileInfo fi(path);
-    if (!fi.isDir()) {
+    if (!home && !fi.isDir()) {
         emit statusMessage(tr("Pasta inválida: %1").arg(path));
         return false;
     }
-    if (!fi.isReadable()) {
+    if (!home && !fi.isReadable()) {
         emit statusMessage(tr("Sem permissão para abrir: %1").arg(path));
         return false;
     }
-    const QString abs = QDir::cleanPath(fi.absoluteFilePath());
+    const QString abs = home ? HomeRoute : QDir::cleanPath(fi.absoluteFilePath());
+    if (!home)
+        m_realPath = abs;
 
     if (addHistory) {
         if (m_histIdx >= 0 && m_history.value(m_histIdx) == abs) {
@@ -921,16 +928,23 @@ bool FileTab::goTo(const QString &path, bool addHistory)
     }
 
     m_path = abs;
-    m_model->setRootPath(abs);
-    const QModelIndex idx = m_proxy->mapFromSource(m_model->index(abs));
-    m_tree->setRootIndex(idx);
-    m_icons->setRootIndex(idx);
     m_tree->clearSelection();
+    if (home) {
+        m_stack->setCurrentWidget(m_homePage);
+    } else {
+        m_model->setRootPath(abs);
+        const QModelIndex idx = m_proxy->mapFromSource(m_model->index(abs));
+        m_tree->setRootIndex(idx);
+        m_icons->setRootIndex(idx);
+        m_stack->setCurrentWidget(m_iconMode ? static_cast<QWidget *>(m_icons)
+                                             : static_cast<QWidget *>(m_tree));
+    }
     updatePreview();
     updatePlacesSelection();
 
     emit pathChanged(abs);
-    emit titleChanged(abs == QLatin1String("/") ? QStringLiteral("/") : fi.fileName());
+    emit titleChanged(home ? tr("Início")
+                           : (abs == QLatin1String("/") ? QStringLiteral("/") : fi.fileName()));
     return true;
 }
 
@@ -945,12 +959,12 @@ void FileTab::refreshModel()
     model->setReadOnly(false);
     model->setFilter(oldModel->filter());
     auto *proxy = new ThumbnailProxy(model, this);
-    model->setRootPath(m_path);
+    model->setRootPath(currentDirectory());
 
     m_model = model;
     m_proxy = proxy;
 
-    const QModelIndex rootIndex = m_proxy->mapFromSource(m_model->index(m_path));
+    const QModelIndex rootIndex = m_proxy->mapFromSource(m_model->index(currentDirectory()));
     m_tree->setModel(m_proxy);
     m_icons->setModel(m_proxy);
     m_icons->setSelectionModel(m_tree->selectionModel());
@@ -960,7 +974,7 @@ void FileTab::refreshModel()
     connect(m_tree->selectionModel(), &QItemSelectionModel::selectionChanged, this,
             [this] { onSelectionChanged(); });
     connect(m_model, &QFileSystemModel::directoryLoaded, this, [this](const QString &dir) {
-        if (dir == m_path && selectedPaths().isEmpty())
+        if (dir == currentDirectory() && selectedPaths().isEmpty())
             onSelectionChanged();
     });
 
@@ -1176,7 +1190,8 @@ void FileTab::applyUiPreferences(const UiPreferences &prefs)
 void FileTab::setIconMode(bool icons)
 {
     m_iconMode = icons;
-    m_stack->setCurrentWidget(icons ? static_cast<QWidget *>(m_icons) : static_cast<QWidget *>(m_tree));
+    if (!isHome())
+        m_stack->setCurrentWidget(icons ? static_cast<QWidget *>(m_icons) : static_cast<QWidget *>(m_tree));
 }
 
 void FileTab::setZoom(int percent)

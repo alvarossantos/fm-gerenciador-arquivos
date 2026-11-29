@@ -71,6 +71,7 @@ public:
     static constexpr int PlaceSectionRole = Qt::UserRole + 1;
     static constexpr int PlaceGroupRole = Qt::UserRole + 2;
     static constexpr int FavoriteIndexRole = Qt::UserRole + 3;
+    static inline const QString HomeRoute = QStringLiteral("fm://inicio");
 
     void setFavorites(FavoritesModel *model);
     void applyUiPreferences(const UiPreferences &prefs);
@@ -80,6 +81,8 @@ public:
 
     QString desktopFileForId(const QString &id) const;
     QString currentPath() const { return m_path; }
+    bool isHome() const { return m_path == HomeRoute; }
+    QString currentDirectory() const { return isHome() ? m_realPath : m_path; }
     bool canGoBack() const { return m_histIdx > 0; }
     bool canGoForward() const { return m_histIdx < m_history.size() - 1; }
 
@@ -167,12 +170,14 @@ private:
     QTreeView *m_tree;
     QListView *m_icons;
     QStackedWidget *m_stack;
+    QWidget *m_homePage = nullptr;
     QListWidget *m_places;
     QWidget *m_previewPanel;
     QLabel *m_previewImage;
     QLabel *m_previewInfo;
 
     QString m_path;
+    QString m_realPath;
     QStringList m_history;
     QStringList m_shutdownStatuses;
     std::vector<std::function<void()>> m_shutdownGuards;
