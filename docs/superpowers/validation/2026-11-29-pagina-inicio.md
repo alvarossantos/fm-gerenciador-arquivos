@@ -78,6 +78,32 @@ evidência de regressão, mas sem aprovação limpa do gate de 180 ms. Novas
 medições devem rodar em sessão sem Electron/shell ativos antes de fechar o
 critério de performance.
 
+## Nova comparação pareada (mesma sessão, ordem alternada)
+
+Script `/tmp/opencode/fm-drag/bench-paired.sh`: 7 pares por sessão, 7
+rodadas por binário, 1ª rodada descartada, `LC_ALL=C`. Binários `Release`
+recompilados em `688e580` (base) e `4d9dcec` (HEAD). Duas sessões, com a
+primeira posição invertida para controlar efeito de ordem:
+
+| Sessão | 1º par executa | 1º par (base / head) | Pares 2–7, base | Pares 2–7, head | Δ pareado |
+|---|---|---|---|---|---|
+| A | base → head | 191,5 / 111,0 ms | 106–112 ms | 111,5–114 ms | −0,5 a +8 ms |
+| B | head → base | 105,5 / 197,5 ms | 107–109,5 ms | 111–115,5 ms | +3 a +8,5 ms |
+
+O binário que roda **primeiro** na sessão fica em ~190–200 ms durante toda a
+sua bateria; o mesmo binário mede ~105–115 ms quando roda segundo. O efeito
+apareceu nos dois lados (base 191,5 ms na sessão A; HEAD 197,5 ms na sessão
+B): é artefato de posição/aquecimento, não regressão do HEAD. Em regime
+aquecido o HEAD ficou ≤ 180 ms em 13/13 pares, com mediana das diferenças
+de +4,0 ms em relação ao baseline. Load no início/fim: A 0,41 → 1,48;
+B 1,37 → 2,40; governor `powersave`. Logs: `bench-paired.log` e
+`bench-paired-reversed.log`.
+
+**Decisão pendente:** a primeira bateria de uma sessão ainda pode exceder
+180 ms conforme a posição de execução, e o baseline apresenta o mesmo
+comportamento. A exceção depende de aceite explícito; não foi aprovada
+automaticamente.
+
 ## Correções da revisão do PR #25
 
 Quatro pontos levantados na revisão, cada um com teste RED antes da correção:
@@ -183,7 +209,11 @@ cartão foi obtida com `Tab`, `Tab`, `Down` (a ordem de foco observada foi
 ## Estado
 
 - Correções da revisão commitadas e publicadas no PR #25.
-- Bench registrado com exceção documentada (sem regressão detectada, gate de
-  180 ms não reproduzível na sessão).
+- Bench pareado refeito em duas sessões: regime aquecido ≤ 180 ms nos dois
+  lados, Δ mediano +4 ms; primeira bateria da sessão oscila 190–200 ms em
+  ambos os binários. Aceite explícito da exceção segue pendente.
+- Gesto manual no Wayland pendente: arraste da alça, ordem na grade/lateral e
+  persistência após reiniciar devem ser confirmados pelo usuário (sem
+  controle de mouse neste agente e sem novos injetores).
 - PR #25 permanece aberto com `Refs #9`; Issue #9 permanece aberta; nenhum
   merge sem aprovação explícita.
