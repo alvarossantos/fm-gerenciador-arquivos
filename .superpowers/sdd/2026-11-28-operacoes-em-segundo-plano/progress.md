@@ -31,5 +31,7 @@ Quinta rodada de feedback do PR #23 (branch `feat/operacoes-em-segundo-plano`, H
   removidos. Verificação da árvore completa mantida na raiz de pasta.
 - **Gates:** Debug 7/7 (11,93s), Release 7/7 (10,97s), 0 warnings,
   `git diff --check` limpo, `operations_test` 56/56, `mainwindow_test` 47/47.
-- **Pendente:** commit, re-revisão escopada, push e atualização do corpo do PR.
-  Sem merge até aprovação explícita.
+- **Re-revisão escopada (`89a6d4f..28eb254`):** 0 Critical, 0 Important,
+  0 Minor; bloqueio de perda de dados `ADDRESSED`, nenhuma regressão nova.
+- **Pendente:** push e atualização do corpo do PR #23. Sem merge até aprovação
+  explícita.
