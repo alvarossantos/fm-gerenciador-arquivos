@@ -408,6 +408,9 @@ private slots:
     void homeRouteIsNavigableAndRecordedInHistory();
     void homeRouteDoesNotDuplicateHistory();
     void homeFavoritesFollowModelAndCardOpens();
+    void homeTabFocusOrderReachesAddButtonAndLocations();
+    void homeKeyboardEditsFavorites();
+    void homeFavoriteContextMenuHasFavoriteActions();
     void homeAddButtonAddsFavoriteWithHook();
     void homeLocationsOnlyShowExistingPlaces();
     void homeRebuildsOnModelMutation();
@@ -3729,6 +3732,104 @@ void FileTabTest::homeFavoritesFollowModelAndCardOpens()
     const QString before = tab.currentPath();
     emit grid->itemClicked(grid->item(1));
     QCOMPARE(tab.currentPath(), before);
+}
+
+void FileTabTest::homeTabFocusOrderReachesAddButtonAndLocations()
+{
+    QTemporaryDir dir;
+    QTemporaryDir configDir;
+    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
+                     QSettings::IniFormat);
+    FavoritesModel model(&config);
+    QVERIFY(model.add(dir.path()));
+    FileTab tab(dir.path());
+    tab.setFavorites(&model);
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    tab.activateWindow();
+    QVERIFY(tab.goTo(FileTab::HomeRoute));  // abre o Início antes de testar o foco
+    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
+    auto *add = tab.findChild<QPushButton *>(QStringLiteral("homeAddFavorite"));
+    auto *chips = tab.findChild<QListWidget *>(QStringLiteral("homeLocations"));
+    grid->setFocus();
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(grid));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(add));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(chips));
+}
+
+void FileTabTest::homeKeyboardEditsFavorites()
+{
+    QTemporaryDir dir;
+    QTemporaryDir configDir;
+    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
+                     QSettings::IniFormat);
+    FavoritesModel model(&config);
+    const QString a = QDir(dir.path()).filePath(QStringLiteral("a"));
+    const QString b = QDir(dir.path()).filePath(QStringLiteral("b"));
+    const QString fixed = QDir(dir.path()).filePath(QStringLiteral("fix"));
+    QVERIFY(QDir().mkpath(a)); QVERIFY(QDir().mkpath(b)); QVERIFY(QDir().mkpath(fixed));
+    QVERIFY(model.add(a)); QVERIFY(model.add(QStringLiteral("/inexistente")));
+    setFixPathDialogHookForTests([fixed](const QString &) { return fixed; });
+    QScopeGuard restore([] { setFixPathDialogHookForTests({}); });
+    FileTab tab(dir.path());
+    tab.setFavorites(&model);
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    tab.activateWindow();
+    QVERIFY(tab.goTo(FileTab::HomeRoute));
+    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
+    grid->setFocus();
+    grid->setCurrentRow(0);
+    QTest::keyClick(grid, Qt::Key_Down, Qt::AltModifier);
+    QCOMPARE(model.items().at(0).path, QStringLiteral("/inexistente"));
+    grid->setCurrentRow(0);  // reconstrução da grade preserva a seleção do cartão movido
+    QTest::keyClick(grid, Qt::Key_F2);
+    QCOMPARE(model.items().at(0).path, fixed);   // cartão inválido ainda editável
+    QTest::keyClick(grid, Qt::Key_Delete);
+    QCOMPARE(model.count(), 1);
+    QCOMPARE(model.items().at(0).path, a);
+    QTest::keyClick(grid, Qt::Key_Return);
+    QCOMPARE(tab.currentPath(), a);
+
+    auto *add = tab.findChild<QPushButton *>(QStringLiteral("homeAddFavorite"));
+    add->setFocus();
+    QTest::keyClick(add, Qt::Key_Space);
+    QCOMPARE(model.count(), 2);
+}
+
+void FileTabTest::homeFavoriteContextMenuHasFavoriteActions()
+{
+    QTemporaryDir dir;
+    QTemporaryDir configDir;
+    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
+                     QSettings::IniFormat);
+    FavoritesModel model(&config);
+    QVERIFY(model.add(dir.path()));
+    QStringList labels;
+    setPlacesMenuHookForTests([&labels](QMenu *menu, int) {
+        labels = collectMenuLabels(menu);
+        QTimer::singleShot(0, [] {
+            for (QWidget *w : qApp->topLevelWidgets())
+                if (auto *m = qobject_cast<QMenu *>(w))
+                    m->close();
+        });
+    });
+    QScopeGuard restore([] { setPlacesMenuHookForTests({}); });
+    FileTab tab(dir.path());
+    tab.setFavorites(&model);
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    QVERIFY(tab.goTo(FileTab::HomeRoute));
+    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
+    grid->setCurrentRow(0);
+    emit grid->customContextMenuRequested(grid->visualItemRect(grid->item(0)).center());
+    QTRY_VERIFY(!labels.isEmpty());
+    QVERIFY(labels.contains(QStringLiteral("Abrir")));
+    QVERIFY(labels.contains(QStringLiteral("Mover para cima")));
+    QVERIFY(labels.contains(QStringLiteral("Corrigir caminho…")));
+    QVERIFY(labels.contains(QStringLiteral("Remover favorito")));
 }
 
 void FileTabTest::homeAddButtonAddsFavoriteWithHook()

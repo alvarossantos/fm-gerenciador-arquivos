@@ -723,6 +723,10 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
         }
         goTo(path);
     });
+    connect(m_homeFavorites, &QListWidget::customContextMenuRequested, this,
+            [this](const QPoint &pos) {
+                execFavoriteMenu(m_homeFavorites, m_homeFavorites->itemAt(pos), pos);
+            });
     connect(m_homeFavorites->model(), &QAbstractItemModel::rowsMoved, this,
             [this] { applyHomeFavoriteOrder(); });
 
@@ -749,6 +753,12 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     connect(m_homeLocations, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
         goTo(it->data(Qt::UserRole).toString());
     });
+
+    m_homeFavorites->installEventFilter(this);
+    m_homeAddFavorite->installEventFilter(this);
+    m_homeLocations->installEventFilter(this);
+    setTabOrder(m_homeFavorites, m_homeAddFavorite);
+    setTabOrder(m_homeAddFavorite, m_homeLocations);
 
     homeLayout->addWidget(homeTitle);
     homeLayout->addWidget(favoritesLabel);
@@ -885,13 +895,17 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     auto sc = [this](const QKeySequence &ks, auto fn) {
         auto *s = new QShortcut(ks, this, fn);
         s->setContext(Qt::WidgetWithChildrenShortcut);
+        return s;
     };
     sc(QKeySequence::Copy, [this] { copyToClipboard(false, selectedPaths()); });
     sc(QKeySequence::Cut, [this] { copyToClipboard(true, selectedPaths()); });
     sc(QKeySequence::Paste, [this] { paste(); });
-    sc(QKeySequence(Qt::Key_Delete), [this] { trashSelected(selectedPaths()); });
-    sc(QKeySequence(Qt::SHIFT | Qt::Key_Delete), [this] { deleteSelected(selectedPaths()); });
-    sc(QKeySequence(Qt::Key_F2), [this] { renameCurrent(pathOf(currentView()->currentIndex())); });
+    m_deleteShortcut = sc(QKeySequence(Qt::Key_Delete),
+                          [this] { trashSelected(selectedPaths()); });
+    m_shiftDeleteShortcut = sc(QKeySequence(Qt::SHIFT | Qt::Key_Delete),
+                               [this] { deleteSelected(selectedPaths()); });
+    m_f2Shortcut = sc(QKeySequence(Qt::Key_F2),
+                      [this] { renameCurrent(pathOf(currentView()->currentIndex())); });
 
     m_realPath = QDir::cleanPath(startPath);
     goTo(startPath);
@@ -1016,6 +1030,15 @@ bool FileTab::goTo(const QString &path, bool addHistory)
     }
 
     m_path = abs;
+    const auto enableFileShortcuts = [this](bool enabled) {
+        if (m_deleteShortcut)
+            m_deleteShortcut->setEnabled(enabled);
+        if (m_shiftDeleteShortcut)
+            m_shiftDeleteShortcut->setEnabled(enabled);
+        if (m_f2Shortcut)
+            m_f2Shortcut->setEnabled(enabled);
+    };
+    enableFileShortcuts(!home);
     m_tree->clearSelection();
     if (home) {
         rebuildHome();
@@ -1259,6 +1282,8 @@ void FileTab::rebuildHome()
 
     const QSignalBlocker favoritesBlocker(m_homeFavorites);
     const QSignalBlocker locationsBlocker(m_homeLocations);
+    const QVariant selectedIndex = m_homeFavorites->currentItem()
+        ? m_homeFavorites->currentItem()->data(FavoriteIndexRole) : QVariant();
     m_rebuildingHome = true;
     m_homeFavorites->clear();
 
@@ -1276,6 +1301,14 @@ void FileTab::rebuildHome()
             it->setToolTip(available ? favorite.path
                                      : tr("Caminho indisponível: %1").arg(favorite.path));
             it->setFlags(it->flags() | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
+        }
+    }
+    if (selectedIndex.isValid()) {
+        for (int i = 0; i < m_homeFavorites->count(); ++i) {
+            if (m_homeFavorites->item(i)->data(FavoriteIndexRole) == selectedIndex) {
+                m_homeFavorites->setCurrentItem(m_homeFavorites->item(i));
+                break;
+            }
         }
     }
 
@@ -1659,15 +1692,19 @@ void FileTab::showContextMenu(const QPoint &pos)
 
 void FileTab::showPlacesContextMenu(const QPoint &pos)
 {
-    QListWidgetItem *item = m_places->itemAt(pos);
-    if (!item || !item->data(FavoriteIndexRole).isValid() || !m_favorites)
+    execFavoriteMenu(m_places, m_places->itemAt(pos), pos);
+}
+
+void FileTab::execFavoriteMenu(QListWidget *view, QListWidgetItem *item, const QPoint &pos)
+{
+    if (!view || !item || !item->data(FavoriteIndexRole).isValid() || !m_favorites)
         return;
     const int index = item->data(FavoriteIndexRole).toInt();
     if (index < 0 || index >= m_favorites->count())
         return;
     const QString path = item->data(Qt::UserRole).toString();
     const bool available = QDir(path).exists();
-    m_places->setCurrentItem(item);
+    view->setCurrentItem(item);
 
     QMenu menu(this);
     const auto add = [&menu](const QString &text, const QString &name, bool enabled,
@@ -1710,11 +1747,90 @@ void FileTab::showPlacesContextMenu(const QPoint &pos)
 
     if (placesMenuHook)
         placesMenuHook(&menu, index);
-    menu.exec(m_places->viewport()->mapToGlobal(pos));
+    menu.exec(view->viewport()->mapToGlobal(pos));
 }
 
 bool FileTab::eventFilter(QObject *obj, QEvent *event)
 {
+    if (obj == m_homeFavorites && event->type() == QEvent::KeyPress) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        QListWidgetItem *current = m_homeFavorites->currentItem();
+        const bool favorite = current && current->data(FavoriteIndexRole).isValid() && m_favorites;
+        if (!favorite)
+            return QWidget::eventFilter(obj, event);
+        const int index = current->data(FavoriteIndexRole).toInt();
+        const QString path = current->data(Qt::UserRole).toString();
+        if (key->key() == Qt::Key_Menu
+            || (key->key() == Qt::Key_F10 && (key->modifiers() & Qt::ShiftModifier))) {
+            execFavoriteMenu(m_homeFavorites, current,
+                             m_homeFavorites->visualItemRect(current).center());
+            return true;
+        }
+        if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
+            if (!QDir(path).exists())
+                emit statusMessage(tr("Caminho indisponível: use Corrigir caminho no menu do favorito"));
+            else
+                goTo(path);
+            return true;
+        }
+        if (key->modifiers() & Qt::AltModifier) {
+            int delta = 0;
+            if (key->key() == Qt::Key_Up)
+                delta = -1;
+            else if (key->key() == Qt::Key_Down)
+                delta = 1;
+            if (delta != 0) {
+                const int target = index + delta;
+                if (target >= 0 && target < m_favorites->count()
+                    && m_favorites->move(index, target)) {
+                    for (int i = 0; i < m_homeFavorites->count(); ++i) {
+                        if (m_homeFavorites->item(i)->data(FavoriteIndexRole).toInt() == target) {
+                            m_homeFavorites->setCurrentItem(m_homeFavorites->item(i));
+                            break;
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+        if (key->key() == Qt::Key_F2) {
+            const QString chosen = fixPathDialogHook ? fixPathDialogHook(path)
+                : QFileDialog::getExistingDirectory(this, tr("Corrigir caminho"), path);
+            if (!chosen.isEmpty() && !m_favorites->setPath(index, chosen)) {
+                const QString clean = QDir::cleanPath(chosen);
+                bool duplicate = false;
+                for (const FavoritesModel::Favorite &favorite : m_favorites->items()) {
+                    if (favorite.path == clean) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                emit statusMessage(duplicate ? tr("Caminho já está nos favoritos")
+                                             : tr("Não foi possível corrigir o favorito"));
+            }
+            return true;
+        }
+        if (key->key() == Qt::Key_Delete) {
+            m_favorites->remove(index);
+            return true;
+        }
+    }
+    if (obj == m_homeAddFavorite && event->type() == QEvent::KeyPress) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter
+            || key->key() == Qt::Key_Space) {
+            addHomeFavorite();
+            return true;
+        }
+    }
+    if (obj == m_homeLocations && event->type() == QEvent::KeyPress) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        QListWidgetItem *current = m_homeLocations->currentItem();
+        if (current && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+            goTo(current->data(Qt::UserRole).toString());
+            return true;
+        }
+    }
     if (obj == m_places && event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
         QListWidgetItem *current = m_places->currentItem();

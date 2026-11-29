@@ -20,12 +20,14 @@ class QFileSystemModel;
 class QLabel;
 class QListView;
 class QListWidget;
+class QListWidgetItem;
 class QMenu;
 class QPoint;
 class QMenu;
 class QProcess;
 class QProgressDialog;
 class QPushButton;
+class QShortcut;
 class QStackedWidget;
 class QTreeView;
 class DensityDelegate;
@@ -125,6 +127,7 @@ private slots:
     void rebuildHome();
     void toggleFavoritesSection();
     void showPlacesContextMenu(const QPoint &pos);
+    void execFavoriteMenu(QListWidget *view, QListWidgetItem *item, const QPoint &pos);
     void applyFavoriteOrder();
 
 private:
@@ -207,6 +210,9 @@ private:
     QAction *m_zoomInAct = nullptr;
     QAction *m_zoomOutAct = nullptr;
     QAction *m_zoomResetAct = nullptr;
+    QShortcut *m_deleteShortcut = nullptr;
+    QShortcut *m_shiftDeleteShortcut = nullptr;
+    QShortcut *m_f2Shortcut = nullptr;
     DensityDelegate *m_densityDelegate = nullptr;
     GridLegendDelegate *m_gridLegendDelegate = nullptr;
     UiPreferences m_ui;
