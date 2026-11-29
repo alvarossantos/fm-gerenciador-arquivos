@@ -2,6 +2,7 @@
 #include <QMainWindow>
 #include <QStringList>
 
+#include "FavoritesModel.h"
 #include "OperationsManager.h"
 #include "UiPreferences.h"
 
@@ -25,6 +26,7 @@ public:
     void applyUiPreferences(const UiPreferences &prefs);
     UiPreferences uiPreferences() const;
     void setThemeFile(const QString &path) { m_themeFile = path; }
+    FavoritesModel *favorites() { return &m_favorites; }
 
 signals:
     void firstPaint();
@@ -83,6 +85,7 @@ private:
     UiPreferences m_ui;
     QString m_themeFile;
     OperationsManager m_operations;
+    FavoritesModel m_favorites;
     QAction *m_operationsAct = nullptr;
     int m_breadcrumbLimit = 4;
     bool m_bench = false;

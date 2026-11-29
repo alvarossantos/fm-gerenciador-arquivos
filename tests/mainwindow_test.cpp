@@ -53,6 +53,7 @@
 #include <atomic>
 #include <functional>
 
+#include "FavoritesModel.h"
 #include "FileOperations.h"
 #include "FileTab.h"
 #include "MainWindow.h"
@@ -196,19 +197,23 @@ QToolBar *toolbar(QWidget *window)
 
 struct TempConfig {
     QTemporaryDir dir;
-    QByteArray previous = qgetenv("XDG_CONFIG_HOME");
-    bool wasSet = !previous.isNull();
+    QByteArray previousEnv = qgetenv("XDG_CONFIG_HOME");
+    bool wasSet = !previousEnv.isNull();
+    const QString previousPath = QFileInfo(
+        QSettings(QStringLiteral("fm"), QStringLiteral("fm")).fileName()).absolutePath();
     QScopeGuard<std::function<void()>> restore;
 
     TempConfig()
         : restore([this] {
+              QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, previousPath);
               if (wasSet)
-                  qputenv("XDG_CONFIG_HOME", previous);
+                  qputenv("XDG_CONFIG_HOME", previousEnv);
               else
                   qunsetenv("XDG_CONFIG_HOME");
           })
     {
         qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, dir.path());
     }
 };
 
@@ -350,6 +355,103 @@ bool operationsPanelShowsDone(QDockWidget *panel)
     return false;
 }
 
+void clearFavorites()
+{
+    QSettings(QStringLiteral("fm"), QStringLiteral("fm")).remove(QStringLiteral("favorites/items"));
+}
+
+QListWidgetItem *favoriteItem(QListWidget *places, const QString &path)
+{
+    if (!places)
+        return nullptr;
+    for (int i = 0; i < places->count(); ++i) {
+        QListWidgetItem *item = places->item(i);
+        if (item->data(FileTab::FavoriteIndexRole).isValid()
+            && item->data(Qt::UserRole).toString() == QDir::cleanPath(path))
+            return item;
+    }
+    return nullptr;
+}
+
+QAction *actionByObjectName(QMenu *menu, const QString &name)
+{
+    if (!menu)
+        return nullptr;
+    for (QAction *action : menu->actions())
+        if (action->objectName() == name)
+            return action;
+    return nullptr;
+}
+
+bool triggerFavoritePinAction(FileTab *tab)
+{
+    bool triggered = false;
+    setContextMenuHookForTests([&triggered](QMenu *menu, const QStringList &) {
+        QTimer::singleShot(0, [] { closePopups(); });
+        QAction *action = actionByObjectName(menu, QStringLiteral("favoritePinAction"));
+        if (action && action->isEnabled()) {
+            triggered = true;
+            action->trigger();
+        }
+    });
+    const auto restore = qScopeGuard([] { setContextMenuHookForTests({}); });
+    const bool opened = openEmptyContextMenu(tab);
+    QApplication::processEvents();
+    return opened && triggered;
+}
+
+bool favoritePinActionEnabled(FileTab *tab)
+{
+    bool enabled = false;
+    setContextMenuHookForTests([&enabled](QMenu *menu, const QStringList &) {
+        QTimer::singleShot(0, [] { closePopups(); });
+        QAction *action = actionByObjectName(menu, QStringLiteral("favoritePinAction"));
+        enabled = action && action->isEnabled();
+    });
+    const auto restore = qScopeGuard([] { setContextMenuHookForTests({}); });
+    openEmptyContextMenu(tab);
+    QApplication::processEvents();
+    return enabled;
+}
+
+bool triggerPlacesFavoriteAction(FileTab *tab, const QString &path, const QString &name)
+{
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QListWidgetItem *item = favoriteItem(places, path);
+    if (!item)
+        return false;
+    places->setCurrentItem(item);
+    bool triggered = false;
+    setPlacesMenuHookForTests([&triggered, name](QMenu *menu, int) {
+        QTimer::singleShot(0, [] { closePopups(); });
+        QAction *action = actionByObjectName(menu, name);
+        if (action && action->isEnabled()) {
+            triggered = true;
+            action->trigger();
+        }
+    });
+    const auto restore = qScopeGuard([] { setPlacesMenuHookForTests({}); });
+    const QRect rect = places->visualItemRect(item);
+    QContextMenuEvent ev(QContextMenuEvent::Mouse, rect.center(),
+                         places->viewport()->mapToGlobal(rect.center()));
+    QApplication::sendEvent(places->viewport(), &ev);
+    QApplication::processEvents();
+    return triggered;
+}
+
+QListWidgetItem *sectionItem(QListWidget *places, const QString &group)
+{
+    if (!places)
+        return nullptr;
+    for (int i = 0; i < places->count(); ++i) {
+        QListWidgetItem *item = places->item(i);
+        if (item->data(FileTab::PlaceSectionRole).isValid()
+            && item->data(FileTab::PlaceGroupRole).toString() == group)
+            return item;
+    }
+    return nullptr;
+}
+
 } // namespace
 
 class MainWindowTest : public QObject
@@ -402,6 +504,23 @@ private slots:
     void operationsPanelActionTracksDockVisibility();
     void operationsPanelAppearsWithFirstBatch();
     void pasteDuringShutdownDoesNotReportStartedBatch();
+    void favoritesAppearInAllTabsAndPresets();
+    void compactShowsFavoritesSectionHideTab();
+    void brokenFavoriteAfterExternalRemoval();
+    void mainwindowOpensWithCorruptedFavorites();
+    void fixFromContextMenuUpdatesBothTabs();
+    void fixActionDisabledWhenAlreadyFavorite();
+    void moveAndRemoveFromPlacesMenuSyncTabs();
+    void fixBrokenPathKeepsLabelAndPosition();
+    void fixDuplicateShowsStatusAndKeepsItem();
+    void dragReorderPersistsAndSyncsTabs();
+    void nonFavoriteItemsRejectDragAndDrop();
+    void favoritesSurviveRestart();
+    void favoritesSectionTogglesFromKeyboard();
+    void brokenFavoriteReachableByKeyboard();
+    void altArrowKeepsSelectionOnFavorite();
+    void favoritesDragStartsOnlyFromHandle();
+    void validFavoriteOpensWithEnter();
 };
 
 void MainWindowTest::shortcutActionsHaveReadableLabels()
@@ -2819,6 +2938,602 @@ void MainWindowTest::pasteDuringShutdownDoesNotReportStartedBatch()
     QVERIFY(!manager->hasActiveBatches());
     QVERIFY(QFileInfo::exists(src));
     QVERIFY(!QFileInfo::exists(dstRoot.filePath(QStringLiteral("durante-shutdown.txt"))));
+}
+
+void MainWindowTest::favoritesAppearInAllTabsAndPresets()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString dirA = root.filePath(QStringLiteral("a"));
+    QVERIFY(QDir().mkpath(dirA));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(dirA, QStringLiteral("A")));
+    QVERIFY(findAction(&w, QStringLiteral("Nova aba")));
+    findAction(&w, QStringLiteral("Nova aba"))->trigger();
+    QApplication::processEvents();
+
+    const QList<FileTab *> tabs = w.findChildren<FileTab *>();
+    QCOMPARE(tabs.size(), 2);
+    for (const QString &preset : { QStringLiteral("Compacta"), QStringLiteral("Equilibrada"),
+                                   QStringLiteral("Avançada") }) {
+        QVERIFY2(choosePreset(&w, preset), qPrintable(preset + QStringLiteral(" inacessível")));
+        for (FileTab *tab : tabs) {
+            auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+            QVERIFY(places);
+            QListWidgetItem *item = favoriteItem(places, dirA);
+            QVERIFY2(item, qPrintable(preset + QStringLiteral(": favorito ausente")));
+            QCOMPARE(item->data(FileTab::FavoriteIndexRole).toInt(), 0);
+            QVERIFY(!item->isHidden());
+        }
+    }
+}
+
+void MainWindowTest::compactShowsFavoritesSectionHideTab()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString dirA = root.filePath(QStringLiteral("a"));
+    QVERIFY(QDir().mkpath(dirA));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(choosePreset(&w, QStringLiteral("Compacta")));
+    QVERIFY(w.favorites()->add(dirA, QStringLiteral("A")));
+
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+
+    QListWidgetItem *section = sectionItem(places, QStringLiteral("favorites"));
+    QVERIFY(section);
+    QVERIFY(!section->isHidden());
+    QVERIFY2(section->text().contains(QStringLiteral("Favoritos (1)")),
+             qPrintable(section->text()));
+    QListWidgetItem *tabSection = sectionItem(places, QStringLiteral("tab"));
+    QVERIFY(tabSection);
+    QVERIFY(tabSection->isHidden());
+
+    QListWidgetItem *item = favoriteItem(places, dirA);
+    QVERIFY(item);
+    QVERIFY(!item->isHidden());
+    const QRect sectionRect = places->visualItemRect(section);
+    QTest::mouseClick(places->viewport(), Qt::LeftButton, Qt::KeyboardModifiers(),
+                      sectionRect.center());
+    QVERIFY2(item->isHidden(), "clique no cabeçalho não recolheu os favoritos");
+    QTest::mouseClick(places->viewport(), Qt::LeftButton, Qt::KeyboardModifiers(),
+                      sectionRect.center());
+    QVERIFY2(!item->isHidden(), "clique no cabeçalho não expandiu os favoritos");
+}
+
+void MainWindowTest::brokenFavoriteAfterExternalRemoval()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString gone = root.filePath(QStringLiteral("sumiu"));
+    const QString other = root.filePath(QStringLiteral("outro"));
+    QVERIFY(QDir().mkpath(gone));
+    QVERIFY(QDir().mkpath(other));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(gone, QStringLiteral("Sumiu")));
+    QVERIFY(QDir(root.path()).rmdir(QStringLiteral("sumiu")));
+    QVERIFY(w.favorites()->add(other, QStringLiteral("gatilho")));
+
+    auto *places = w.findChild<FileTab *>()->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QListWidgetItem *item = favoriteItem(places, gone);
+    QVERIFY(item);
+    QVERIFY2(item->flags() & Qt::ItemIsEnabled, "favorito quebrado saiu da navegação por teclado");
+    QVERIFY2(item->toolTip().contains(QStringLiteral("Caminho indisponível")),
+             qPrintable(item->toolTip()));
+}
+
+void MainWindowTest::mainwindowOpensWithCorruptedFavorites()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QSettings(QStringLiteral("fm"), QStringLiteral("fm"))
+        .setValue(QStringLiteral("favorites/items"), QStringLiteral("{"));
+
+    MainWindow w(root.path());
+    w.show();
+    auto *places = w.findChild<FileTab *>()->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    for (int i = 0; i < places->count(); ++i)
+        QVERIFY(!places->item(i)->data(FileTab::FavoriteIndexRole).isValid());
+}
+
+void MainWindowTest::fixFromContextMenuUpdatesBothTabs()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString dir = root.filePath(QStringLiteral("fixar"));
+    QVERIFY(QDir().mkpath(dir));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(findAction(&w, QStringLiteral("Nova aba")));
+    findAction(&w, QStringLiteral("Nova aba"))->trigger();
+    QApplication::processEvents();
+    const QList<FileTab *> tabs = w.findChildren<FileTab *>();
+    QCOMPARE(tabs.size(), 2);
+
+    tabs.first()->goTo(dir);
+    QApplication::processEvents();
+    QVERIFY(triggerFavoritePinAction(tabs.first()));
+
+    QCOMPARE(w.favorites()->count(), 1);
+    for (FileTab *tab : tabs) {
+        auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+        QVERIFY(places);
+        QVERIFY2(favoriteItem(places, dir), "favorito ausente em uma das abas");
+    }
+    auto *places = tabs.first()->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places->currentItem());
+    QCOMPARE(places->currentItem()->data(Qt::UserRole).toString(), QDir::cleanPath(dir));
+}
+
+void MainWindowTest::fixActionDisabledWhenAlreadyFavorite()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString dir = root.filePath(QStringLiteral("fixar"));
+    QVERIFY(QDir().mkpath(dir));
+
+    MainWindow w(root.path());
+    w.show();
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    tab->goTo(dir);
+    QVERIFY(triggerFavoritePinAction(tab));
+    QVERIFY(!favoritePinActionEnabled(tab));
+}
+
+void MainWindowTest::moveAndRemoveFromPlacesMenuSyncTabs()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString a = root.filePath(QStringLiteral("a"));
+    const QString b = root.filePath(QStringLiteral("b"));
+    QVERIFY(QDir().mkpath(a));
+    QVERIFY(QDir().mkpath(b));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(a, QStringLiteral("A")));
+    QVERIFY(w.favorites()->add(b, QStringLiteral("B")));
+    QVERIFY(findAction(&w, QStringLiteral("Nova aba")));
+    findAction(&w, QStringLiteral("Nova aba"))->trigger();
+    QApplication::processEvents();
+    const QList<FileTab *> tabs = w.findChildren<FileTab *>();
+    QCOMPARE(tabs.size(), 2);
+
+    QVERIFY(triggerPlacesFavoriteAction(tabs.first(), a, QStringLiteral("favoriteMoveDownAction")));
+    QCOMPARE(w.favorites()->items().at(0).label, QStringLiteral("B"));
+    QCOMPARE(w.favorites()->items().at(1).label, QStringLiteral("A"));
+    for (FileTab *tab : tabs) {
+        auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+        QVERIFY(places->indexFromItem(favoriteItem(places, b)).row()
+                < places->indexFromItem(favoriteItem(places, a)).row());
+    }
+
+    QVERIFY(triggerPlacesFavoriteAction(tabs.first(), b, QStringLiteral("favoriteRemoveAction")));
+    QCOMPARE(w.favorites()->count(), 1);
+    for (FileTab *tab : tabs) {
+        auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+        QVERIFY(!favoriteItem(places, b));
+        QVERIFY(favoriteItem(places, a));
+    }
+}
+
+void MainWindowTest::fixBrokenPathKeepsLabelAndPosition()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString first = root.filePath(QStringLiteral("primeiro"));
+    const QString broken = root.filePath(QStringLiteral("sumiu"));
+    const QString target = root.filePath(QStringLiteral("novo"));
+    QVERIFY(QDir().mkpath(first));
+    QVERIFY(QDir().mkpath(target));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(first, QStringLiteral("Primeiro")));
+    QVERIFY(w.favorites()->add(broken, QStringLiteral("Quebrado")));
+    QVERIFY(findAction(&w, QStringLiteral("Nova aba")));
+    findAction(&w, QStringLiteral("Nova aba"))->trigger();
+    QApplication::processEvents();
+    const QList<FileTab *> tabs = w.findChildren<FileTab *>();
+    QCOMPARE(tabs.size(), 2);
+
+    setFixPathDialogHookForTests([&target](const QString &) { return QDir::cleanPath(target); });
+    const auto restoreHook = qScopeGuard([] { setFixPathDialogHookForTests({}); });
+    QVERIFY(triggerPlacesFavoriteAction(tabs.first(), broken, QStringLiteral("favoriteFixAction")));
+
+    QCOMPARE(w.favorites()->count(), 2);
+    QCOMPARE(w.favorites()->items().at(1).path, QDir::cleanPath(target));
+    QCOMPARE(w.favorites()->items().at(1).label, QStringLiteral("Quebrado"));
+    for (FileTab *tab : tabs) {
+        auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+        QListWidgetItem *item = favoriteItem(places, target);
+        QVERIFY(item);
+        QVERIFY(item->flags() & Qt::ItemIsEnabled);
+        QVERIFY(!item->toolTip().contains(QStringLiteral("Caminho indisponível")));
+    }
+}
+
+void MainWindowTest::fixDuplicateShowsStatusAndKeepsItem()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString a = root.filePath(QStringLiteral("a"));
+    const QString b = root.filePath(QStringLiteral("b"));
+    QVERIFY(QDir().mkpath(a));
+    QVERIFY(QDir().mkpath(b));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(a, QStringLiteral("A")));
+    QVERIFY(w.favorites()->add(b, QStringLiteral("B")));
+
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    QSignalSpy statusSpy(tab, &FileTab::statusMessage);
+    setFixPathDialogHookForTests([&b](const QString &) { return QDir::cleanPath(b); });
+    const auto restoreHook = qScopeGuard([] { setFixPathDialogHookForTests({}); });
+    QVERIFY(triggerPlacesFavoriteAction(tab, a, QStringLiteral("favoriteFixAction")));
+
+    QCOMPARE(w.favorites()->count(), 2);
+    QCOMPARE(w.favorites()->items().at(0).path, QDir::cleanPath(a));
+    bool warned = false;
+    for (const QList<QVariant> &args : statusSpy)
+        if (args.value(0).toString().contains(QStringLiteral("Caminho já está nos favoritos")))
+            warned = true;
+    QVERIFY(warned);
+
+    statusSpy.clear();
+    setFixPathDialogHookForTests([&root](const QString &) {
+        return root.filePath(QStringLiteral("inexistente"));
+    });
+    QVERIFY(triggerPlacesFavoriteAction(tab, a, QStringLiteral("favoriteFixAction")));
+    QCOMPARE(w.favorites()->count(), 2);
+    warned = false;
+    for (const QList<QVariant> &args : statusSpy)
+        if (args.value(0).toString().contains(QStringLiteral("Não foi possível corrigir")))
+            warned = true;
+    QVERIFY(warned);
+}
+
+void MainWindowTest::dragReorderPersistsAndSyncsTabs()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString a = root.filePath(QStringLiteral("a"));
+    const QString b = root.filePath(QStringLiteral("b"));
+    const QString c = root.filePath(QStringLiteral("c"));
+    QVERIFY(QDir().mkpath(a));
+    QVERIFY(QDir().mkpath(b));
+    QVERIFY(QDir().mkpath(c));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(a, QStringLiteral("A")));
+    QVERIFY(w.favorites()->add(b, QStringLiteral("B")));
+    QVERIFY(w.favorites()->add(c, QStringLiteral("C")));
+    QVERIFY(findAction(&w, QStringLiteral("Nova aba")));
+    findAction(&w, QStringLiteral("Nova aba"))->trigger();
+    QApplication::processEvents();
+    const QList<FileTab *> tabs = w.findChildren<FileTab *>();
+    QCOMPARE(tabs.size(), 2);
+
+    auto *places = tabs.first()->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QListWidgetItem *itemA = favoriteItem(places, a);
+    QListWidgetItem *itemC = favoriteItem(places, c);
+    QVERIFY(itemA && itemC);
+    const int rowA = places->row(itemA);
+    const int rowC = places->row(itemC);
+    places->takeItem(rowA);
+    places->insertItem(rowC, itemA);
+    QVERIFY(QMetaObject::invokeMethod(places->model(), "rowsMoved", Q_ARG(QModelIndex, QModelIndex()),
+                                      Q_ARG(int, rowA), Q_ARG(int, rowA),
+                                      Q_ARG(QModelIndex, QModelIndex()), Q_ARG(int, rowC)));
+    QApplication::processEvents();
+
+    const QVector<FavoritesModel::Favorite> items = w.favorites()->items();
+    QCOMPARE(items.size(), 3);
+    QCOMPARE(items.at(0).label, QStringLiteral("B"));
+    QCOMPARE(items.at(1).label, QStringLiteral("C"));
+    QCOMPARE(items.at(2).label, QStringLiteral("A"));
+    for (FileTab *tab : tabs) {
+        auto *side = tab->findChild<QListWidget *>(QStringLiteral("places"));
+        QCOMPARE(side->indexFromItem(favoriteItem(side, b)).row()
+                 < side->indexFromItem(favoriteItem(side, c)).row(), true);
+        QCOMPARE(side->indexFromItem(favoriteItem(side, c)).row()
+                 < side->indexFromItem(favoriteItem(side, a)).row(), true);
+    }
+    FavoritesModel persisted;
+    QCOMPARE(persisted.count(), 3);
+    QCOMPARE(persisted.items().at(0).label, QStringLiteral("B"));
+    QCOMPARE(persisted.items().at(1).label, QStringLiteral("C"));
+    QCOMPARE(persisted.items().at(2).label, QStringLiteral("A"));
+    QCOMPARE(persisted.items().at(0).path, QDir::cleanPath(b));
+    QCOMPARE(persisted.items().at(1).path, QDir::cleanPath(c));
+    QCOMPARE(persisted.items().at(2).path, QDir::cleanPath(a));
+}
+
+void MainWindowTest::nonFavoriteItemsRejectDragAndDrop()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString dir = root.filePath(QStringLiteral("a"));
+    QVERIFY(QDir().mkpath(dir));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(dir, QStringLiteral("A")));
+    auto *places = w.findChild<FileTab *>()->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+
+    const Qt::ItemFlags forbidden = Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled;
+    QListWidgetItem *section = sectionItem(places, QStringLiteral("places"));
+    QVERIFY(section);
+    QCOMPARE(section->flags() & forbidden, Qt::ItemFlags{});
+    for (int i = 0; i < places->count(); ++i) {
+        QListWidgetItem *item = places->item(i);
+        if (item->data(FileTab::FavoriteIndexRole).isValid())
+            continue;
+        if (!item->data(Qt::UserRole).toString().isEmpty() || item->data(FileTab::PlaceSectionRole).isValid())
+            QCOMPARE(item->flags() & forbidden, Qt::ItemFlags{});
+    }
+    QListWidgetItem *favorite = favoriteItem(places, dir);
+    QVERIFY(favorite);
+    QVERIFY(favorite->flags() & Qt::ItemIsDragEnabled);
+    QVERIFY(favorite->flags() & Qt::ItemIsDropEnabled);
+}
+
+void MainWindowTest::favoritesSurviveRestart()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString a = root.filePath(QStringLiteral("a"));
+    const QString b = root.filePath(QStringLiteral("b"));
+    QVERIFY(QDir().mkpath(a));
+    QVERIFY(QDir().mkpath(b));
+
+    {
+        MainWindow w(root.path());
+        w.show();
+        auto *tab = w.findChild<FileTab *>();
+        QVERIFY(tab);
+        tab->goTo(a);
+        QVERIFY(triggerFavoritePinAction(tab));
+        tab->goTo(b);
+        QVERIFY(triggerFavoritePinAction(tab));
+        QVERIFY(triggerPlacesFavoriteAction(tab, a, QStringLiteral("favoriteMoveDownAction")));
+        QCOMPARE(w.favorites()->items().at(0).path, QDir::cleanPath(b));
+        QCOMPARE(w.favorites()->items().at(1).path, QDir::cleanPath(a));
+    }
+
+    {
+        MainWindow w(root.path());
+        w.show();
+        QCOMPARE(w.favorites()->count(), 2);
+        QCOMPARE(w.favorites()->items().at(0).path, QDir::cleanPath(b));
+        QCOMPARE(w.favorites()->items().at(1).path, QDir::cleanPath(a));
+        auto *places = w.findChild<FileTab *>()->findChild<QListWidget *>(QStringLiteral("places"));
+        QVERIFY(places);
+        QListWidgetItem *itemB = favoriteItem(places, b);
+        QListWidgetItem *itemA = favoriteItem(places, a);
+        QVERIFY(itemB && itemA);
+        QVERIFY(places->indexFromItem(itemB).row() < places->indexFromItem(itemA).row());
+    }
+}
+
+void MainWindowTest::favoritesSectionTogglesFromKeyboard()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString dirA = root.filePath(QStringLiteral("a"));
+    QVERIFY(QDir().mkpath(dirA));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(choosePreset(&w, QStringLiteral("Compacta")));
+    QVERIFY(w.favorites()->add(dirA, QStringLiteral("A")));
+
+    auto *places = w.findChild<FileTab *>()->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QListWidgetItem *section = sectionItem(places, QStringLiteral("favorites"));
+    QListWidgetItem *item = favoriteItem(places, dirA);
+    QVERIFY(section);
+    QVERIFY(item);
+    QVERIFY2(section->flags() & Qt::ItemIsSelectable, "cabeçalho não pode receber foco");
+    places->setCurrentItem(section);
+    QTest::keyClick(places, Qt::Key_Space);
+    QVERIFY2(item->isHidden(), "Espaço não recolheu os favoritos");
+    QTest::keyClick(places, Qt::Key_Space);
+    QVERIFY2(!item->isHidden(), "Espaço não expandiu os favoritos");
+}
+
+void MainWindowTest::brokenFavoriteReachableByKeyboard()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString gone = root.filePath(QStringLiteral("sumiu"));
+    const QString target = root.filePath(QStringLiteral("novo"));
+    QVERIFY(QDir().mkpath(gone));
+    QVERIFY(QDir().mkpath(target));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(gone, QStringLiteral("Sumiu")));
+    QVERIFY(QDir(root.path()).rmdir(QStringLiteral("sumiu")));
+
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QListWidgetItem *broken = favoriteItem(places, gone);
+    QVERIFY(broken);
+    QVERIFY2(broken->flags() & Qt::ItemIsEnabled, "favorito quebrado saiu da navegação");
+    QVERIFY2(broken->flags() & Qt::ItemIsSelectable, "favorito quebrado não pode ser selecionado");
+
+    places->setCurrentItem(nullptr);
+    bool reached = false;
+    for (int i = 0; i < places->count() + 2 && !reached; ++i) {
+        QTest::keyClick(places, Qt::Key_Down);
+        reached = places->currentItem() == broken;
+    }
+    QVERIFY2(reached, "teclado não alcança favorito com caminho indisponível");
+
+    setFixPathDialogHookForTests([&target](const QString &) { return QDir::cleanPath(target); });
+    const auto restoreDialog = qScopeGuard([] { setFixPathDialogHookForTests({}); });
+    bool fixed = false;
+    setPlacesMenuHookForTests([&fixed](QMenu *menu, int) {
+        QTimer::singleShot(0, [] { closePopups(); });
+        QAction *action = actionByObjectName(menu, QStringLiteral("favoriteFixAction"));
+        if (action && action->isEnabled()) {
+            fixed = true;
+            action->trigger();
+        }
+    });
+    const auto restoreMenu = qScopeGuard([] { setPlacesMenuHookForTests({}); });
+
+    QTest::keyClick(places, Qt::Key_Menu);
+    QApplication::processEvents();
+    QVERIFY2(fixed, "tecla de contexto não abriu Corrigir caminho para favorito quebrado");
+    QCOMPARE(w.favorites()->items().first().path, QDir::cleanPath(target));
+    QVERIFY(favoriteItem(places, target));
+}
+
+void MainWindowTest::altArrowKeepsSelectionOnFavorite()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString dirA = root.filePath(QStringLiteral("a"));
+    const QString dirB = root.filePath(QStringLiteral("b"));
+    const QString dirC = root.filePath(QStringLiteral("c"));
+    QVERIFY(QDir().mkpath(dirA));
+    QVERIFY(QDir().mkpath(dirB));
+    QVERIFY(QDir().mkpath(dirC));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(dirA, QStringLiteral("A")));
+    QVERIFY(w.favorites()->add(dirB, QStringLiteral("B")));
+    QVERIFY(w.favorites()->add(dirC, QStringLiteral("C")));
+
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QListWidgetItem *itemB = favoriteItem(places, dirB);
+    QVERIFY(itemB);
+    places->setCurrentItem(itemB);
+
+    QTest::keyClick(places, Qt::Key_Up, Qt::AltModifier);
+    QCOMPARE(selectedPlacePath(tab), QDir::cleanPath(dirB));
+    QVERIFY2(places->currentItem()
+                 && places->currentItem()->data(FileTab::FavoriteIndexRole).isValid(),
+             "Alt+Up selecionou um cabeçalho");
+}
+
+void MainWindowTest::favoritesDragStartsOnlyFromHandle()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString a = root.filePath(QStringLiteral("a"));
+    const QString b = root.filePath(QStringLiteral("b"));
+    QVERIFY(QDir().mkpath(a));
+    QVERIFY(QDir().mkpath(b));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(a, QStringLiteral("A")));
+    QVERIFY(w.favorites()->add(b, QStringLiteral("B")));
+
+    auto *places = w.findChild<FileTab *>()->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QListWidgetItem *itemA = favoriteItem(places, a);
+    QListWidgetItem *itemB = favoriteItem(places, b);
+    QVERIFY(itemA);
+    QVERIFY(itemB);
+    const QRect rectA = places->visualItemRect(itemA);
+    const QRect rectB = places->visualItemRect(itemB);
+    QVERIFY2(rectA.isValid() && rectB.isValid(), "favoritos sem geometria visível");
+    const QPoint textPos(rectA.left() + 40, rectA.center().y());
+    const QPoint handlePos(rectA.right() - 7, rectA.center().y());
+    const QPoint target(rectB.center().x(), rectB.center().y());
+
+    QVERIFY2(itemA->flags() & Qt::ItemIsDragEnabled, "favorito não permite arraste pela alça");
+    QVERIFY2(!favoriteDragHandleAt(places, textPos), "arraste começa pelo texto do favorito");
+    QVERIFY2(favoriteDragHandleAt(places, handlePos), "alça de arraste ausente no favorito");
+}
+
+void MainWindowTest::validFavoriteOpensWithEnter()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString start = root.filePath(QStringLiteral("inicio"));
+    const QString target = root.filePath(QStringLiteral("alvo"));
+    QVERIFY(QDir().mkpath(start));
+    QVERIFY(QDir().mkpath(target));
+
+    MainWindow w(start);
+    w.show();
+    QVERIFY(w.favorites()->add(target, QStringLiteral("Alvo")));
+
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QListWidgetItem *item = favoriteItem(places, target);
+    QVERIFY(item);
+    places->setCurrentItem(item);
+    QCOMPARE(tab->currentPath(), QDir::cleanPath(start));
+
+    QTest::keyClick(places, Qt::Key_Return);
+    QApplication::processEvents();
+    QCOMPARE(tab->currentPath(), QDir::cleanPath(target));
 }
 
 QTEST_MAIN(MainWindowTest)

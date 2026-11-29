@@ -1,5 +1,6 @@
 #pragma once
 #include <QModelIndex>
+#include <QRect>
 #include <QSize>
 #include <QStringList>
 #include <QWidget>
@@ -11,12 +12,16 @@
 #include "FileOperations.h"
 #include "UiPreferences.h"
 
+class FavoritesModel;
 class QAbstractItemView;
 class QAction;
+class QEvent;
 class QFileSystemModel;
 class QLabel;
 class QListView;
 class QListWidget;
+class QMenu;
+class QPoint;
 class QMenu;
 class QProcess;
 class QProgressDialog;
@@ -49,6 +54,13 @@ using LaunchHook = std::function<bool(const QString &, const QStringList &, cons
 void setLaunchHookForTests(LaunchHook hook);
 using PropertiesDialogHook = std::function<void(PropertiesDialog *)>;
 void setPropertiesDialogHookForTests(PropertiesDialogHook hook);
+using FixPathDialogHook = std::function<QString(const QString &)>;
+void setFixPathDialogHookForTests(FixPathDialogHook hook);
+using PlacesMenuHook = std::function<void(QMenu *, int)>;
+void setPlacesMenuHookForTests(PlacesMenuHook hook);
+
+QRect favoriteDragHandleRect(const QRect &itemRect);
+bool favoriteDragHandleAt(QListWidget *view, const QPoint &viewportPos);
 
 class FileTab : public QWidget {
     Q_OBJECT
@@ -58,7 +70,9 @@ public:
 
     static constexpr int PlaceSectionRole = Qt::UserRole + 1;
     static constexpr int PlaceGroupRole = Qt::UserRole + 2;
+    static constexpr int FavoriteIndexRole = Qt::UserRole + 3;
 
+    void setFavorites(FavoritesModel *model);
     void applyUiPreferences(const UiPreferences &prefs);
     void setOperationsEnabled(bool enabled) { m_operationsEnabled = enabled; }
     QString menuLabel(const QString &label, const QString &shortcut = QString()) const;
@@ -98,6 +112,15 @@ signals:
     void openInNewTab(const QString &path);
     void customizeRequested();
     void operationRequested(const FileOps::Request &request);
+
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override;
+
+private slots:
+    void rebuildPlaces();
+    void toggleFavoritesSection();
+    void showPlacesContextMenu(const QPoint &pos);
+    void applyFavoriteOrder();
 
 private:
     QAbstractItemView *currentView() const;
@@ -175,4 +198,7 @@ private:
     DensityDelegate *m_densityDelegate = nullptr;
     GridLegendDelegate *m_gridLegendDelegate = nullptr;
     UiPreferences m_ui;
+    FavoritesModel *m_favorites = nullptr;
+    bool m_favoritesCollapsed = false;
+    bool m_rebuilding = false;
 };
