@@ -115,7 +115,7 @@ Expected: FAIL — ação `favoriteAddAction` ausente (menu atual retorna cedo q
 
 - [ ] **Step 3: Implementar o menu único e o seletor reutilizável**
 
-Renomear `addHomeFavorite()` para `void FileTab::addFavoriteViaDialog()`; manter corpo atual (`fixPathDialogHook` ou `QFileDialog::getExistingDirectory`, `m_favorites->add()`, mensagens de duplicata/erro).
+Reintroduzir o seletor removido na Task 1 como `void FileTab::addFavoriteViaDialog()`: mesmo corpo do antigo `addHomeFavorite()` (`fixPathDialogHook` ou `QFileDialog::getExistingDirectory`, `m_favorites->add()`, mensagens de duplicata/erro). Declará-lo em `src/FileTab.h`.
 
 Extrair de `execFavoriteMenu()` o método `void FileTab::appendFavoriteActions(QMenu *menu, QListWidgetItem *item)`: se `item` nulo ou sem `FavoriteIndexRole` válido, retornar sem nada; caso contrário adicionar `favoriteOpenAction`, `favoriteOpenNewTabAction`, `favoriteMoveUpAction`, `favoriteMoveDownAction`, `favoriteFixAction`, `favoriteRemoveAction` com os mesmos textos, `objectName`, `enabled` e handlers de hoje.
 
