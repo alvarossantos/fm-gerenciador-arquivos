@@ -36,7 +36,6 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QProgressDialog>
-#include <QPushButton>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSplitter>
@@ -50,7 +49,6 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
-#include <algorithm>
 #include <memory>
 #include <cerrno>
 #include <cstring>
@@ -704,51 +702,6 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     titleFont.setPointSize(titleFont.pointSize() + 4);
     homeTitle->setFont(titleFont);
     homeTitle->setObjectName(QStringLiteral("homeTitle"));
-    auto *favoritesLabel = new QLabel(tr("Favoritos"), m_homePage);
-    favoritesLabel->setObjectName(QStringLiteral("homeFavoritesLabel"));
-
-    m_homeFavorites = new FavoritesListWidget(m_homePage);
-    m_homeFavorites->setObjectName(QStringLiteral("homeFavorites"));
-    m_homeFavorites->setViewMode(QListWidget::IconMode);
-    m_homeFavorites->setResizeMode(QListWidget::Adjust);
-    m_homeFavorites->setMovement(QListView::Static);
-    m_homeFavorites->setDragEnabled(true);
-    m_homeFavorites->setAcceptDrops(true);
-    m_homeFavorites->setDragDropMode(QAbstractItemView::InternalMove);
-    m_homeFavorites->setDefaultDropAction(Qt::MoveAction);
-    m_homeFavorites->setContextMenuPolicy(Qt::CustomContextMenu);
-    m_homeFavorites->setIconSize(QSize(48, 48));
-    m_homeFavorites->setGridSize(QSize(180, 100));
-    m_homeFavorites->setSpacing(8);
-    m_homeFavorites->setFocusPolicy(Qt::StrongFocus);
-    m_homeFavorites->setItemDelegate(new FavoriteDelegate(m_homeFavorites));
-    connect(m_homeFavorites, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
-        const QString path = it->data(Qt::UserRole).toString();
-        if (it->data(FavoriteIndexRole).isValid() && !QDir(path).exists()) {
-            emit statusMessage(tr("Caminho indisponível: use Corrigir caminho no menu do favorito"));
-            return;
-        }
-        goTo(path);
-    });
-    connect(m_homeFavorites, &QListWidget::customContextMenuRequested, this,
-            [this](const QPoint &pos) {
-                execFavoriteMenu(m_homeFavorites, m_homeFavorites->itemAt(pos), pos);
-            });
-    connect(m_homeFavorites->model(), &QAbstractItemModel::rowsMoved, this,
-            [this] { applyHomeFavoriteOrder(); });
-    // IconMode move o item apenas na posição visual e emite indexesMoved,
-    // sem passar por rowsMoved. NH: sincroniza também esse caminho.
-    connect(m_homeFavorites, &QListView::indexesMoved, this,
-            [this] { applyHomeFavoriteVisualOrder(); });
-
-    m_homeAddFavorite = new QPushButton(QIcon::fromTheme(QStringLiteral("bookmark-add"),
-                                                          QIcon::fromTheme(QStringLiteral("folder-add"))),
-                                        tr("Adicionar favorito…"), m_homePage);
-    m_homeAddFavorite->setObjectName(QStringLiteral("homeAddFavorite"));
-    m_homeAddFavorite->setFocusPolicy(Qt::StrongFocus);
-    m_homeAddFavorite->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    connect(m_homeAddFavorite, &QPushButton::clicked, this, [this] { addHomeFavorite(); });
-
     auto *locationsLabel = new QLabel(tr("Locais"), m_homePage);
     locationsLabel->setObjectName(QStringLiteral("homeLocationsLabel"));
     m_homeLocations = new QListWidget(m_homePage);
@@ -765,16 +718,9 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
         goTo(it->data(Qt::UserRole).toString());
     });
 
-    m_homeFavorites->installEventFilter(this);
-    m_homeAddFavorite->installEventFilter(this);
     m_homeLocations->installEventFilter(this);
-    setTabOrder(m_homeFavorites, m_homeAddFavorite);
-    setTabOrder(m_homeAddFavorite, m_homeLocations);
 
     homeLayout->addWidget(homeTitle);
-    homeLayout->addWidget(favoritesLabel);
-    homeLayout->addWidget(m_homeFavorites, 1);
-    homeLayout->addWidget(m_homeAddFavorite);
     homeLayout->addWidget(locationsLabel);
     homeLayout->addWidget(m_homeLocations);
     m_stack->addWidget(m_homePage);
@@ -1172,15 +1118,11 @@ void FileTab::setFavorites(FavoritesModel *model)
 {
     if (m_favorites == model)
         return;
-    if (m_favorites) {
+    if (m_favorites)
         disconnect(m_favorites, &FavoritesModel::changed, this, &FileTab::rebuildPlaces);
-        disconnect(m_favorites, &FavoritesModel::changed, this, &FileTab::rebuildHome);
-    }
     m_favorites = model;
-    if (m_favorites) {
+    if (m_favorites)
         connect(m_favorites, &FavoritesModel::changed, this, &FileTab::rebuildPlaces);
-        connect(m_favorites, &FavoritesModel::changed, this, &FileTab::rebuildHome);
-    }
     rebuildPlaces();
     rebuildHome();
 }
@@ -1299,41 +1241,11 @@ void FileTab::rebuildPlaces()
 
 void FileTab::rebuildHome()
 {
-    if (!m_homeFavorites || !m_homeLocations)
+    if (!m_homeLocations)
         return;
 
-    const QSignalBlocker favoritesBlocker(m_homeFavorites);
     const QSignalBlocker locationsBlocker(m_homeLocations);
-    const QVariant selectedIndex = m_homeFavorites->currentItem()
-        ? m_homeFavorites->currentItem()->data(FavoriteIndexRole) : QVariant();
     m_rebuildingHome = true;
-    m_homeFavorites->clear();
-
-    if (m_favorites) {
-        const QVector<FavoritesModel::Favorite> favorites = m_favorites->items();
-        for (int i = 0; i < favorites.size(); ++i) {
-            const FavoritesModel::Favorite &favorite = favorites.at(i);
-            const bool available = QDir(favorite.path).exists();
-            auto *it = new QListWidgetItem(
-                QIcon::fromTheme(available ? QStringLiteral("folder")
-                                           : QStringLiteral("dialog-warning")),
-                favorite.label, m_homeFavorites);
-            it->setData(Qt::UserRole, favorite.path);
-            it->setData(FavoriteIndexRole, i);
-            it->setToolTip(available ? favorite.path
-                                     : tr("Caminho indisponível: %1").arg(favorite.path));
-            it->setFlags(it->flags() | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
-        }
-    }
-    if (selectedIndex.isValid()) {
-        for (int i = 0; i < m_homeFavorites->count(); ++i) {
-            if (m_homeFavorites->item(i)->data(FavoriteIndexRole) == selectedIndex) {
-                m_homeFavorites->setCurrentItem(m_homeFavorites->item(i));
-                break;
-            }
-        }
-    }
-
     m_homeLocations->clear();
     QStringList paths = placesForTests;
     if (paths.isEmpty()) {
@@ -1381,74 +1293,6 @@ void FileTab::rebuildHome()
         it->setFlags(it->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled));
     }
     m_rebuildingHome = false;
-}
-
-void FileTab::addHomeFavorite()
-{
-    if (!m_favorites) {
-        emit statusMessage(tr("Favoritos indisponíveis"));
-        return;
-    }
-    const QString chosen = fixPathDialogHook
-        ? fixPathDialogHook(QString())
-        : QFileDialog::getExistingDirectory(this, tr("Adicionar favorito"), currentDirectory());
-    if (chosen.isEmpty())
-        return;
-    if (!m_favorites->add(chosen)) {
-        const QString clean = QDir::cleanPath(chosen);
-        bool duplicate = false;
-        for (const FavoritesModel::Favorite &favorite : m_favorites->items()) {
-            if (favorite.path == clean) {
-                duplicate = true;
-                break;
-            }
-        }
-        emit statusMessage(duplicate ? tr("Caminho já está nos favoritos")
-                                     : tr("Não foi possível adicionar o favorito"));
-    }
-}
-
-void FileTab::applyHomeFavoriteOrder()
-{
-    if (m_rebuildingHome || !m_favorites)
-        return;
-    QVector<int> order;
-    for (int i = 0; i < m_homeFavorites->count(); ++i) {
-        const QVariant index = m_homeFavorites->item(i)->data(FavoriteIndexRole);
-        if (index.isValid())
-            order.append(index.toInt());
-    }
-    if (!order.isEmpty())
-        m_favorites->reorder(order);
-}
-
-void FileTab::applyHomeFavoriteVisualOrder()
-{
-    if (m_rebuildingHome || !m_favorites)
-        return;
-
-    // QIconModeViewBase::filterDropEvent() reposiciona o item e emite
-    // indexesMoved sem alterar o model; a ordem real está nas posições visuais.
-    QVector<QPair<QPoint, int>> positioned;
-    for (int i = 0; i < m_homeFavorites->count(); ++i) {
-        QListWidgetItem *it = m_homeFavorites->item(i);
-        const QVariant index = it->data(FavoriteIndexRole);
-        if (!index.isValid())
-            continue;
-        positioned.append(qMakePair(m_homeFavorites->visualItemRect(it).topLeft(), index.toInt()));
-    }
-    std::sort(positioned.begin(), positioned.end(),
-              [](const QPair<QPoint, int> &a, const QPair<QPoint, int> &b) {
-                  if (a.first.y() != b.first.y())
-                      return a.first.y() < b.first.y();
-                  return a.first.x() < b.first.x();
-              });
-
-    QVector<int> order;
-    for (const auto &entry : positioned)
-        order.append(entry.second);
-    if (!order.isEmpty())
-        m_favorites->reorder(order);
 }
 
 void FileTab::applyFavoriteOrder()
@@ -1804,77 +1648,6 @@ void FileTab::execFavoriteMenu(QListWidget *view, QListWidgetItem *item, const Q
 
 bool FileTab::eventFilter(QObject *obj, QEvent *event)
 {
-    if (obj == m_homeFavorites && event->type() == QEvent::KeyPress) {
-        auto *key = static_cast<QKeyEvent *>(event);
-        QListWidgetItem *current = m_homeFavorites->currentItem();
-        const bool favorite = current && current->data(FavoriteIndexRole).isValid() && m_favorites;
-        if (!favorite)
-            return QWidget::eventFilter(obj, event);
-        const int index = current->data(FavoriteIndexRole).toInt();
-        const QString path = current->data(Qt::UserRole).toString();
-        if (key->key() == Qt::Key_Menu
-            || (key->key() == Qt::Key_F10 && (key->modifiers() & Qt::ShiftModifier))) {
-            execFavoriteMenu(m_homeFavorites, current,
-                             m_homeFavorites->visualItemRect(current).center());
-            return true;
-        }
-        if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
-            if (!QDir(path).exists())
-                emit statusMessage(tr("Caminho indisponível: use Corrigir caminho no menu do favorito"));
-            else
-                goTo(path);
-            return true;
-        }
-        if (key->modifiers() & Qt::AltModifier) {
-            int delta = 0;
-            if (key->key() == Qt::Key_Up)
-                delta = -1;
-            else if (key->key() == Qt::Key_Down)
-                delta = 1;
-            if (delta != 0) {
-                const int target = index + delta;
-                if (target >= 0 && target < m_favorites->count()
-                    && m_favorites->move(index, target)) {
-                    for (int i = 0; i < m_homeFavorites->count(); ++i) {
-                        if (m_homeFavorites->item(i)->data(FavoriteIndexRole).toInt() == target) {
-                            m_homeFavorites->setCurrentItem(m_homeFavorites->item(i));
-                            break;
-                        }
-                    }
-                }
-                return true;
-            }
-        }
-        if (key->key() == Qt::Key_F2) {
-            const QString chosen = fixPathDialogHook ? fixPathDialogHook(path)
-                : QFileDialog::getExistingDirectory(this, tr("Corrigir caminho"), path);
-            if (!chosen.isEmpty() && !m_favorites->setPath(index, chosen)) {
-                const QString clean = QDir::cleanPath(chosen);
-                bool duplicate = false;
-                for (const FavoritesModel::Favorite &favorite : m_favorites->items()) {
-                    if (favorite.path == clean) {
-                        duplicate = true;
-                        break;
-                    }
-                }
-                emit statusMessage(duplicate ? tr("Caminho já está nos favoritos")
-                                             : tr("Não foi possível corrigir o favorito"));
-            }
-            return true;
-        }
-        if (key->key() == Qt::Key_Delete) {
-            m_favorites->remove(index);
-            return true;
-        }
-    }
-    if (obj == m_homeAddFavorite && event->type() == QEvent::KeyPress) {
-        auto *key = static_cast<QKeyEvent *>(event);
-        if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter
-            || key->key() == Qt::Key_Space) {
-            addHomeFavorite();
-            return true;
-        }
-    }
     if (obj == m_homeLocations && event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
         QListWidgetItem *current = m_homeLocations->currentItem();

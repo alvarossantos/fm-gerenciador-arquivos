@@ -465,7 +465,7 @@ private slots:
     void homeRouteUpdatesToolbarAndBreadcrumb();
     void directHomeRouteUsesRealDirectoryAndTitle();
     void newTabAndWindowFromHomeUseRealDirectory();
-    void favoritesSyncBetweenHomeSidebarAndTabs();
+    void favoritesSyncAcrossSidebarAndTabs();
     void upActionIsDisabledOnHome();
     void homeWidgetsInheritActivePalette();
     void homePageHidesPreviewPanel();
@@ -3670,7 +3670,7 @@ void MainWindowTest::newTabAndWindowFromHomeUseRealDirectory()
     QCOMPARE(windows.at(0).at(0).toStringList().first(), QDir::cleanPath(dir.path()));
 }
 
-void MainWindowTest::favoritesSyncBetweenHomeSidebarAndTabs()
+void MainWindowTest::favoritesSyncAcrossSidebarAndTabs()
 {
     QTemporaryDir dir;
     TempConfig config;
@@ -3683,8 +3683,6 @@ void MainWindowTest::favoritesSyncBetweenHomeSidebarAndTabs()
     QCOMPARE(tabs->count(), 2);
     for (int i = 0; i < tabs->count(); ++i) {
         auto *tab = qobject_cast<FileTab *>(tabs->widget(i));
-        auto *grid = tab->findChild<QListWidget *>(QStringLiteral("homeFavorites"));
-        QCOMPARE(grid->count(), 1);
         auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
         int favorites = 0;
         for (int j = 0; j < places->count(); ++j)
@@ -3733,17 +3731,8 @@ void MainWindowTest::homeWidgetsInheritActivePalette()
 
     MainWindow w(dir.path());
     auto *page = w.findChild<QWidget *>(QStringLiteral("homePage"));
-    auto *add = w.findChild<QPushButton *>(QStringLiteral("homeAddFavorite"));
     QVERIFY(page);
-    QVERIFY(add);
     QCOMPARE(page->palette(), QApplication::palette());
-    // O botão pode carregar apenas as cores Disabled no resolve mask; comparar
-    // as cores efetivas evita depender da máscara interna do QWidget.
-    for (QPalette::ColorRole role : {QPalette::Button, QPalette::ButtonText, QPalette::Highlight}) {
-        QCOMPARE(add->palette().color(QPalette::Active, role),
-                 QApplication::palette().color(QPalette::Active, role));
-    }
-    QVERIFY(qApp->styleSheet().contains(QStringLiteral("QPushButton#homeAddFavorite")));
     QVERIFY(qApp->styleSheet().contains(
         QApplication::palette().color(QPalette::Highlight).name()));
 }

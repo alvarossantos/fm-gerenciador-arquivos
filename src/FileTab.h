@@ -26,7 +26,6 @@ class QPoint;
 class QMenu;
 class QProcess;
 class QProgressDialog;
-class QPushButton;
 class QShortcut;
 class QStackedWidget;
 class QTreeView;
@@ -146,9 +145,6 @@ private:
     void onSelectionChanged();
     void updatePreview();
     void updatePlacesSelection();
-    void addHomeFavorite();
-    void applyHomeFavoriteOrder();
-    void applyHomeFavoriteVisualOrder();
 
     void copyToClipboard(bool cut, const QStringList &paths);
     void paste();
@@ -180,8 +176,6 @@ private:
     QListView *m_icons;
     QStackedWidget *m_stack;
     QWidget *m_homePage = nullptr;
-    QListWidget *m_homeFavorites = nullptr;
-    QPushButton *m_homeAddFavorite = nullptr;
     QListWidget *m_homeLocations = nullptr;
     QListWidget *m_places;
     QWidget *m_previewPanel;

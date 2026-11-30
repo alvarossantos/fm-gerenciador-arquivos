@@ -23,6 +23,7 @@
 #include <QElapsedTimer>
 #include <QFontMetrics>
 #include <QInputDialog>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListView>
 #include <QListWidget>
@@ -411,19 +412,11 @@ class FileTabTest : public QObject
 private slots:
     void homeRouteIsNavigableAndRecordedInHistory();
     void homeRouteDoesNotDuplicateHistory();
-    void homeFavoritesFollowModelAndCardOpens();
-    void homeFavoriteLabelClickOpensPath();
-    void homeFavoriteReorderStartsOnlyFromHandle();
-    void homeFavoriteDragReordersAndPersists();
-    void homeFavoriteVisualMoveReordersAndPersists();
-    void homeTabFocusOrderReachesAddButtonAndLocations();
-    void homeKeyboardEditsFavorites();
-    void homeFavoriteContextMenuHasFavoriteActions();
+    void homeShowsOnlyLocations();
+    void homeTabFocusOrderStartsAtLocations();
     void ctrlVInHomeDoesNotRequestOperation();
     void newFolderActionInHomeDoesNotCreateDirectory();
-    void homeAddButtonAddsFavoriteWithHook();
     void homeLocationsOnlyShowExistingPlaces();
-    void homeRebuildsOnModelMutation();
     void navigationBackForwardUp();
     void thumbnailIsDeliveredForPng();
     void contextMenuCreateCopyPasteRename();
@@ -3714,342 +3707,19 @@ void FileTabTest::homeRouteDoesNotDuplicateHistory()
     QCOMPARE(tab.currentPath(), QDir::cleanPath(dir.path()));
 }
 
-void FileTabTest::homeFavoritesFollowModelAndCardOpens()
+void FileTabTest::homeShowsOnlyLocations()
 {
     QTemporaryDir dir;
-    QTemporaryDir configDir;
-    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
-                     QSettings::IniFormat);
-    FavoritesModel model(&config);
-    const QString good = QDir(dir.path()).filePath(QStringLiteral("bom"));
-    const QString missing = QDir(dir.path()).filePath(QStringLiteral("sumido"));
-    QVERIFY(QDir().mkpath(good));
-    QVERIFY(model.add(good, QStringLiteral("Bom")));
-    QVERIFY(model.add(missing, QStringLiteral("Sumido")));
-
     FileTab tab(dir.path());
-    tab.setFavorites(&model);
-    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
-    QVERIFY(grid);
-    QCOMPARE(grid->count(), 2);
-    QCOMPARE(grid->item(0)->text(), QStringLiteral("Bom"));
-    QCOMPARE(grid->item(0)->data(Qt::UserRole).toString(), good);
-    QCOMPARE(grid->item(0)->data(FileTab::FavoriteIndexRole).toInt(), 0);
-    QVERIFY(grid->item(1)->toolTip().startsWith(QStringLiteral("Caminho indisponível:")));
-
-    emit grid->itemClicked(grid->item(0));
-    QCOMPARE(tab.currentPath(), good);
-    const QString before = tab.currentPath();
-    emit grid->itemClicked(grid->item(1));
-    QCOMPARE(tab.currentPath(), before);
-}
-
-void FileTabTest::homeFavoriteLabelClickOpensPath()
-{
-    QTemporaryDir dir;
-    QTemporaryDir configDir;
-    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
-                     QSettings::IniFormat);
-    FavoritesModel model(&config);
-    const QString target = QDir(dir.path()).filePath(QStringLiteral("bom"));
-    QVERIFY(QDir().mkpath(target));
-    QVERIFY(model.add(target, QStringLiteral("Rotulo longo para clique")));
-
-    FileTab tab(dir.path());
-    tab.setFavorites(&model);
-    tab.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&tab));
-    tab.activateWindow();
-    QVERIFY(tab.goTo(FileTab::HomeRoute));
-    tab.applyUiPreferences(defaultUiPreferences(UiPreset::Balanced));
-    tab.resize(500, 800);
-    QApplication::processEvents();
-
-    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
-    QVERIFY(grid);
-    const QRect item = grid->visualRect(grid->indexFromItem(grid->item(0)));
-    const QSize cellSize = grid->gridSize();
-    const QRect cell(item.center().x() - cellSize.width() / 2, item.top(),
-                     cellSize.width(), cellSize.height());
-    const QPoint label(cell.center().x(), cell.top() + 62);
-    QVERIFY2(grid->indexAt(label).isValid(), "rotulo do cartao sem alvo de clique");
-
-    QTest::mouseClick(grid->viewport(), Qt::LeftButton, Qt::NoModifier, label);
-    QApplication::processEvents();
-    QCOMPARE(tab.currentPath(), QDir::cleanPath(target));
-}
-
-void FileTabTest::homeFavoriteReorderStartsOnlyFromHandle()
-{
-    QTemporaryDir dir;
-    QTemporaryDir configDir;
-    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
-                     QSettings::IniFormat);
-    FavoritesModel model(&config);
-    const QString a = QDir(dir.path()).filePath(QStringLiteral("a"));
-    const QString b = QDir(dir.path()).filePath(QStringLiteral("b"));
-    QVERIFY(QDir().mkpath(a));
-    QVERIFY(QDir().mkpath(b));
-    QVERIFY(model.add(a, QStringLiteral("A")));
-    QVERIFY(model.add(b, QStringLiteral("B")));
-
-    FileTab tab(dir.path());
-    tab.setFavorites(&model);
-    tab.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&tab));
-    tab.activateWindow();
-    QVERIFY(tab.goTo(FileTab::HomeRoute));
-    tab.applyUiPreferences(defaultUiPreferences(UiPreset::Balanced));
-    tab.resize(500, 800);
-    QApplication::processEvents();
-
-    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
-    QVERIFY(grid);
-    const QRect rectA = grid->visualRect(grid->indexFromItem(grid->item(0)));
-    const QSize cellSize = grid->gridSize();
-    const QRect cellA(rectA.center().x() - cellSize.width() / 2, rectA.top(),
-                      cellSize.width(), cellSize.height());
-    const QPoint handle(cellA.right() - 7, cellA.center().y());
-    const QPoint label(cellA.center().x(), cellA.top() + 62);
-    QVERIFY2(favoriteDragHandleAt(grid, handle), "alca da grade nao inicia arraste");
-    QVERIFY2(!favoriteDragHandleAt(grid, label), "arraste comeca pelo rotulo do cartao");
-
-    QListWidgetItem *moved = grid->takeItem(0);
-    grid->insertItem(1, moved);
-    QMetaObject::invokeMethod(grid->model(), "rowsMoved",
-                              Q_ARG(QModelIndex, QModelIndex()), Q_ARG(int, 0),
-                              Q_ARG(int, 0), Q_ARG(QModelIndex, QModelIndex()),
-                              Q_ARG(int, 1));
-    QApplication::processEvents();
-    QCOMPARE(model.items().first().label, QStringLiteral("B"));
-}
-
-void FileTabTest::homeFavoriteDragReordersAndPersists()
-{
-    QTemporaryDir dir;
-    QTemporaryDir configDir;
-    const QString configPath = QDir(configDir.path()).filePath(QStringLiteral("favorites.ini"));
-    QSettings config(configPath, QSettings::IniFormat);
-    FavoritesModel model(&config);
-    const QString a = QDir(dir.path()).filePath(QStringLiteral("a"));
-    const QString b = QDir(dir.path()).filePath(QStringLiteral("b"));
-    const QString c = QDir(dir.path()).filePath(QStringLiteral("c"));
-    for (const QString &path : {a, b, c}) {
-        QVERIFY(QDir().mkpath(path));
-        QVERIFY(model.add(path, QFileInfo(path).fileName()));
-    }
-
-    FileTab tab(dir.path());
-    tab.setFavorites(&model);
-    tab.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&tab));
-    tab.activateWindow();
-    QVERIFY(tab.goTo(FileTab::HomeRoute));
-    tab.applyUiPreferences(defaultUiPreferences(UiPreset::Balanced));
-    tab.resize(500, 800);
-    QApplication::processEvents();
-
-    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
-    auto *places = tab.findChild<QListWidget *>(QStringLiteral("places"));
-    QVERIFY(grid);
-    QVERIFY(places);
-
-    const QRect rectA = grid->visualRect(grid->indexFromItem(grid->item(0)));
-    const QSize cellSize = grid->gridSize();
-    const QRect cellA(rectA.center().x() - cellSize.width() / 2, rectA.top(),
-                      cellSize.width(), cellSize.height());
-    const QPoint handle(cellA.right() - 7, cellA.center().y());
-    QVERIFY2(favoriteDragHandleAt(grid, handle), "alca da grade nao inicia arraste");
-
-    // QAbstractItemView::dropEvent (InternalMove) move o item e emite rowsMoved.
-    // O gesto de ponteiro nao e reproduzivel com QTest nem com ydotool neste
-    // compositor: QDrag depende de eventos nativos do transporte Wayland.
-    QListWidgetItem *dropped = grid->takeItem(0);
-    grid->insertItem(2, dropped);
-    QMetaObject::invokeMethod(grid->model(), "rowsMoved",
-                              Q_ARG(QModelIndex, QModelIndex()), Q_ARG(int, 0),
-                              Q_ARG(int, 0), Q_ARG(QModelIndex, QModelIndex()),
-                              Q_ARG(int, 2));
-    QApplication::processEvents();
-
-    const QVector<FavoritesModel::Favorite> reordered = model.items();
-    QCOMPARE(reordered.size(), 3);
-    QCOMPARE(reordered.at(0).path, QDir::cleanPath(b));
-    QCOMPARE(reordered.at(1).path, QDir::cleanPath(c));
-    QCOMPARE(reordered.at(2).path, QDir::cleanPath(a));
-
-    auto rowIn = [](QListWidget *view, const QString &path) {
-        for (int i = 0; i < view->count(); ++i)
-            if (view->item(i)->data(Qt::UserRole).toString() == path)
-                return i;
-        return -1;
-    };
-    QVERIFY(rowIn(places, c) < rowIn(places, a));
-
-    config.sync();
-    QSettings reopenedConfig(configPath, QSettings::IniFormat);
-    FavoritesModel reopened(&reopenedConfig);
-    const QVector<FavoritesModel::Favorite> persisted = reopened.items();
-    QCOMPARE(persisted.size(), 3);
-    QCOMPARE(persisted.at(0).path, QDir::cleanPath(b));
-    QCOMPARE(persisted.at(1).path, QDir::cleanPath(c));
-    QCOMPARE(persisted.at(2).path, QDir::cleanPath(a));
-}
-
-void FileTabTest::homeFavoriteVisualMoveReordersAndPersists()
-{
-    QTemporaryDir dir;
-    QTemporaryDir configDir;
-    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
-                     QSettings::IniFormat);
-    FavoritesModel model(&config);
-    const QString a = QDir(dir.path()).filePath(QStringLiteral("a"));
-    const QString b = QDir(dir.path()).filePath(QStringLiteral("b"));
-    const QString c = QDir(dir.path()).filePath(QStringLiteral("c"));
-    for (const QString &path : {a, b, c}) {
-        QVERIFY(QDir().mkpath(path));
-        QVERIFY(model.add(path, QFileInfo(path).fileName()));
-    }
-
-    FileTab tab(dir.path());
-    tab.setFavorites(&model);
-    tab.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&tab));
-    tab.activateWindow();
-    QVERIFY(tab.goTo(FileTab::HomeRoute));
-    QApplication::processEvents();
-
-    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
-    auto *places = tab.findChild<QListWidget *>(QStringLiteral("places"));
-    QVERIFY(grid);
-    QVERIFY(places);
-
-    // IconMode sem rowsMoved: só a posição visual muda e indexesMoved é emitido.
-    {
-        const QSignalBlocker blocker(grid->model());
-        QListWidgetItem *moved = grid->takeItem(0);
-        grid->insertItem(2, moved);
-    }
-    QVERIFY(QMetaObject::invokeMethod(grid, "indexesMoved", Qt::DirectConnection,
-                                      Q_ARG(QModelIndexList, QModelIndexList())));
-    QApplication::processEvents();
-
-    const QVector<FavoritesModel::Favorite> reordered = model.items();
-    QCOMPARE(reordered.at(0).path, QDir::cleanPath(b));
-    QCOMPARE(reordered.at(1).path, QDir::cleanPath(c));
-    QCOMPARE(reordered.at(2).path, QDir::cleanPath(a));
-
-    auto rowIn = [](QListWidget *view, const QString &path) {
-        for (int i = 0; i < view->count(); ++i)
-            if (view->item(i)->data(Qt::UserRole).toString() == path)
-                return i;
-        return -1;
-    };
-    QVERIFY(rowIn(places, c) < rowIn(places, a));
-
-    config.sync();
-    QSettings reopenedConfig(config.fileName(), QSettings::IniFormat);
-    FavoritesModel reopened(&reopenedConfig);
-    QCOMPARE(reopened.items().at(0).path, QDir::cleanPath(b));
-    QCOMPARE(reopened.items().at(2).path, QDir::cleanPath(a));
-}
-
-void FileTabTest::homeTabFocusOrderReachesAddButtonAndLocations()
-{
-    QTemporaryDir dir;
-    QTemporaryDir configDir;
-    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
-                     QSettings::IniFormat);
-    FavoritesModel model(&config);
-    QVERIFY(model.add(dir.path()));
-    FileTab tab(dir.path());
-    tab.setFavorites(&model);
-    tab.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&tab));
-    tab.activateWindow();
-    QVERIFY(tab.goTo(FileTab::HomeRoute));  // abre o Início antes de testar o foco
+    auto *page = tab.findChild<QWidget *>(QStringLiteral("homePage"));
     auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
     auto *add = tab.findChild<QPushButton *>(QStringLiteral("homeAddFavorite"));
     auto *chips = tab.findChild<QListWidget *>(QStringLiteral("homeLocations"));
-    grid->setFocus();
-    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(grid));
-    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
-    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(add));
-    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
-    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(chips));
-}
-
-void FileTabTest::homeKeyboardEditsFavorites()
-{
-    QTemporaryDir dir;
-    QTemporaryDir configDir;
-    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
-                     QSettings::IniFormat);
-    FavoritesModel model(&config);
-    const QString a = QDir(dir.path()).filePath(QStringLiteral("a"));
-    const QString b = QDir(dir.path()).filePath(QStringLiteral("b"));
-    const QString fixed = QDir(dir.path()).filePath(QStringLiteral("fix"));
-    QVERIFY(QDir().mkpath(a)); QVERIFY(QDir().mkpath(b)); QVERIFY(QDir().mkpath(fixed));
-    QVERIFY(model.add(a)); QVERIFY(model.add(QStringLiteral("/inexistente")));
-    setFixPathDialogHookForTests([fixed](const QString &) { return fixed; });
-    QScopeGuard restore([] { setFixPathDialogHookForTests({}); });
-    FileTab tab(dir.path());
-    tab.setFavorites(&model);
-    tab.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&tab));
-    tab.activateWindow();
-    QVERIFY(tab.goTo(FileTab::HomeRoute));
-    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
-    grid->setFocus();
-    grid->setCurrentRow(0);
-    QTest::keyClick(grid, Qt::Key_Down, Qt::AltModifier);
-    QCOMPARE(model.items().at(0).path, QStringLiteral("/inexistente"));
-    grid->setCurrentRow(0);  // reconstrução da grade preserva a seleção do cartão movido
-    QTest::keyClick(grid, Qt::Key_F2);
-    QCOMPARE(model.items().at(0).path, fixed);   // cartão inválido ainda editável
-    QTest::keyClick(grid, Qt::Key_Delete);
-    QCOMPARE(model.count(), 1);
-    QCOMPARE(model.items().at(0).path, a);
-    QTest::keyClick(grid, Qt::Key_Return);
-    QCOMPARE(tab.currentPath(), a);
-
-    auto *add = tab.findChild<QPushButton *>(QStringLiteral("homeAddFavorite"));
-    add->setFocus();
-    QTest::keyClick(add, Qt::Key_Space);
-    QCOMPARE(model.count(), 2);
-}
-
-void FileTabTest::homeFavoriteContextMenuHasFavoriteActions()
-{
-    QTemporaryDir dir;
-    QTemporaryDir configDir;
-    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
-                     QSettings::IniFormat);
-    FavoritesModel model(&config);
-    QVERIFY(model.add(dir.path()));
-    QStringList labels;
-    setPlacesMenuHookForTests([&labels](QMenu *menu, int) {
-        labels = collectMenuLabels(menu);
-        QTimer::singleShot(0, [] {
-            for (QWidget *w : qApp->topLevelWidgets())
-                if (auto *m = qobject_cast<QMenu *>(w))
-                    m->close();
-        });
-    });
-    QScopeGuard restore([] { setPlacesMenuHookForTests({}); });
-    FileTab tab(dir.path());
-    tab.setFavorites(&model);
-    tab.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&tab));
-    QVERIFY(tab.goTo(FileTab::HomeRoute));
-    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
-    grid->setCurrentRow(0);
-    emit grid->customContextMenuRequested(grid->visualItemRect(grid->item(0)).center());
-    QTRY_VERIFY(!labels.isEmpty());
-    QVERIFY(labels.contains(QStringLiteral("Abrir")));
-    QVERIFY(labels.contains(QStringLiteral("Mover para cima")));
-    QVERIFY(labels.contains(QStringLiteral("Corrigir caminho…")));
-    QVERIFY(labels.contains(QStringLiteral("Remover favorito")));
+    QVERIFY(page);
+    QVERIFY(!grid);
+    QVERIFY(!add);
+    QVERIFY(chips);
+    QVERIFY(chips->count() >= 1);
 }
 
 void FileTabTest::ctrlVInHomeDoesNotRequestOperation()
@@ -4115,29 +3785,22 @@ void FileTabTest::newFolderActionInHomeDoesNotCreateDirectory()
     openContextMenu(view);
 }
 
-void FileTabTest::homeAddButtonAddsFavoriteWithHook()
+void FileTabTest::homeTabFocusOrderStartsAtLocations()
 {
     QTemporaryDir dir;
-    QTemporaryDir configDir;
-    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
-                     QSettings::IniFormat);
-    FavoritesModel model(&config);
-    const QString target = QDir(dir.path()).filePath(QStringLiteral("novo"));
-    QVERIFY(QDir().mkpath(target));
-    setFixPathDialogHookForTests([target](const QString &) { return target; });
-    QScopeGuard restore([] { setFixPathDialogHookForTests({}); });
-
     FileTab tab(dir.path());
-    tab.setFavorites(&model);
-    QVERIFY(tab.goTo(FileTab::HomeRoute));
     tab.show();
     QVERIFY(QTest::qWaitForWindowExposed(&tab));
-    auto *add = tab.findChild<QPushButton *>(QStringLiteral("homeAddFavorite"));
-    QVERIFY(add);
-    QVERIFY(add->isVisible());
-    add->click();
-    QCOMPARE(model.count(), 1);
-    QCOMPARE(model.items().at(0).path, target);
+    tab.activateWindow();
+    QVERIFY(tab.goTo(FileTab::HomeRoute));  // abre o Início antes de testar o foco
+    auto *title = tab.findChild<QLabel *>(QStringLiteral("homeTitle"));
+    auto *chips = tab.findChild<QListWidget *>(QStringLiteral("homeLocations"));
+    QVERIFY(title);
+    QVERIFY(chips);
+    title->setFocus();
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(title));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+    QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(chips));
 }
 
 void FileTabTest::homeLocationsOnlyShowExistingPlaces()
@@ -4156,30 +3819,6 @@ void FileTabTest::homeLocationsOnlyShowExistingPlaces()
     QCOMPARE(chips->item(0)->data(Qt::UserRole).toString(), ok);
     emit chips->itemClicked(chips->item(0));
     QCOMPARE(tab.currentPath(), ok);
-}
-
-void FileTabTest::homeRebuildsOnModelMutation()
-{
-    QTemporaryDir dir;
-    QTemporaryDir configDir;
-    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
-                     QSettings::IniFormat);
-    FavoritesModel model(&config);
-    const QString a = QDir(dir.path()).filePath(QStringLiteral("a"));
-    const QString b = QDir(dir.path()).filePath(QStringLiteral("b"));
-    QVERIFY(QDir().mkpath(a));
-    QVERIFY(QDir().mkpath(b));
-    FileTab tab(dir.path());
-    tab.setFavorites(&model);
-    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
-    QVERIFY(grid);
-    QVERIFY(model.add(a));
-    QVERIFY(model.add(b));
-    QCOMPARE(grid->count(), 2);
-    QVERIFY(model.move(1, 0));
-    QCOMPARE(grid->item(0)->data(Qt::UserRole).toString(), b);
-    QVERIFY(model.remove(0));
-    QCOMPARE(grid->count(), 1);
 }
 
 QTEST_MAIN(FileTabTest)
