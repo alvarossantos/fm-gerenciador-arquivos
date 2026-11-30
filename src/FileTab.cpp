@@ -741,7 +741,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_places->setDefaultDropAction(Qt::MoveAction);
     m_places->installEventFilter(this);
     connect(m_places, &QListWidget::customContextMenuRequested, this,
-            [this](const QPoint &pos) { showPlacesContextMenu(pos); });
+            [this](const QPoint &pos) { showPlacesContextMenu(pos, m_places->itemAt(pos)); });
     connect(m_places->model(), &QAbstractItemModel::rowsMoved, this,
             [this] { applyFavoriteOrder(); });
 
@@ -1245,7 +1245,6 @@ void FileTab::rebuildHome()
         return;
 
     const QSignalBlocker locationsBlocker(m_homeLocations);
-    m_rebuildingHome = true;
     m_homeLocations->clear();
     QStringList paths = placesForTests;
     if (paths.isEmpty()) {
@@ -1292,7 +1291,31 @@ void FileTab::rebuildHome()
         it->setData(Qt::UserRole, clean);
         it->setFlags(it->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled));
     }
-    m_rebuildingHome = false;
+}
+
+void FileTab::addFavoriteViaDialog()
+{
+    if (!m_favorites) {
+        emit statusMessage(tr("Favoritos indisponíveis"));
+        return;
+    }
+    const QString chosen = fixPathDialogHook
+        ? fixPathDialogHook(QString())
+        : QFileDialog::getExistingDirectory(this, tr("Adicionar favorito"), currentDirectory());
+    if (chosen.isEmpty())
+        return;
+    if (!m_favorites->add(chosen)) {
+        const QString clean = QDir::cleanPath(chosen);
+        bool duplicate = false;
+        for (const FavoritesModel::Favorite &favorite : m_favorites->items()) {
+            if (favorite.path == clean) {
+                duplicate = true;
+                break;
+            }
+        }
+        emit statusMessage(duplicate ? tr("Caminho já está nos favoritos")
+                                     : tr("Não foi possível adicionar o favorito"));
+    }
 }
 
 void FileTab::applyFavoriteOrder()
@@ -1586,26 +1609,33 @@ void FileTab::showContextMenu(const QPoint &pos)
     menu.exec(v->viewport()->mapToGlobal(pos));
 }
 
-void FileTab::showPlacesContextMenu(const QPoint &pos)
+void FileTab::showPlacesContextMenu(const QPoint &pos, QListWidgetItem *target)
 {
-    execFavoriteMenu(m_places, m_places->itemAt(pos), pos);
+    QMenu menu(this);
+    QAction *add = menu.addAction(tr("Adicionar pasta aos favoritos…"), this,
+                                  [this] { addFavoriteViaDialog(); });
+    add->setObjectName(QStringLiteral("favoriteAddAction"));
+    appendFavoriteActions(&menu, target);
+    if (placesMenuHook)
+        placesMenuHook(&menu, target && target->data(FavoriteIndexRole).isValid()
+                                  ? target->data(FavoriteIndexRole).toInt() : -1);
+    menu.exec(m_places->viewport()->mapToGlobal(pos));
 }
 
-void FileTab::execFavoriteMenu(QListWidget *view, QListWidgetItem *item, const QPoint &pos)
+void FileTab::appendFavoriteActions(QMenu *menu, QListWidgetItem *item)
 {
-    if (!view || !item || !item->data(FavoriteIndexRole).isValid() || !m_favorites)
+    if (!menu || !item || !item->data(FavoriteIndexRole).isValid() || !m_favorites)
         return;
     const int index = item->data(FavoriteIndexRole).toInt();
     if (index < 0 || index >= m_favorites->count())
         return;
     const QString path = item->data(Qt::UserRole).toString();
     const bool available = QDir(path).exists();
-    view->setCurrentItem(item);
+    m_places->setCurrentItem(item);
 
-    QMenu menu(this);
-    const auto add = [&menu](const QString &text, const QString &name, bool enabled,
-                             const std::function<void()> &fn) {
-        QAction *action = menu.addAction(text, fn);
+    const auto add = [menu](const QString &text, const QString &name, bool enabled,
+                            const std::function<void()> &fn) {
+        QAction *action = menu->addAction(text, fn);
         action->setObjectName(name);
         action->setEnabled(enabled);
         return action;
@@ -1640,10 +1670,6 @@ void FileTab::execFavoriteMenu(QListWidget *view, QListWidgetItem *item, const Q
         if (m_favorites->remove(index))
             emit statusMessage(tr("Favorito removido"));
     });
-
-    if (placesMenuHook)
-        placesMenuHook(&menu, index);
-    menu.exec(view->viewport()->mapToGlobal(pos));
 }
 
 bool FileTab::eventFilter(QObject *obj, QEvent *event)
@@ -1667,10 +1693,16 @@ bool FileTab::eventFilter(QObject *obj, QEvent *event)
             toggleFavoritesSection();
             return true;
         }
-        if (current && current->data(FavoriteIndexRole).isValid()
-            && (key->key() == Qt::Key_Menu
-                || (key->key() == Qt::Key_F10 && (key->modifiers() & Qt::ShiftModifier)))) {
-            showPlacesContextMenu(m_places->visualItemRect(current).center());
+        const bool contextKey = key->key() == Qt::Key_Menu
+            || (key->key() == Qt::Key_F10 && (key->modifiers() & Qt::ShiftModifier));
+        if (contextKey) {
+            if (current) {
+                showPlacesContextMenu(m_places->visualItemRect(current).center(), current);
+            } else {
+                // Sem item corrente o centro só posiciona o menu: um favorito
+                // sob ele não vira alvo das ações de item.
+                showPlacesContextMenu(m_places->viewport()->rect().center(), nullptr);
+            }
             return true;
         }
         if (current && current->data(Qt::UserRole).toString() == HomeRoute

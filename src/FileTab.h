@@ -126,8 +126,7 @@ private slots:
     void rebuildPlaces();
     void rebuildHome();
     void toggleFavoritesSection();
-    void showPlacesContextMenu(const QPoint &pos);
-    void execFavoriteMenu(QListWidget *view, QListWidgetItem *item, const QPoint &pos);
+    void showPlacesContextMenu(const QPoint &pos, QListWidgetItem *target = nullptr);
     void applyFavoriteOrder();
 
 private:
@@ -145,6 +144,8 @@ private:
     void onSelectionChanged();
     void updatePreview();
     void updatePlacesSelection();
+    void addFavoriteViaDialog();
+    void appendFavoriteActions(QMenu *menu, QListWidgetItem *item);
 
     void copyToClipboard(bool cut, const QStringList &paths);
     void paste();
@@ -216,5 +217,4 @@ private:
     FavoritesModel *m_favorites = nullptr;
     bool m_favoritesCollapsed = false;
     bool m_rebuilding = false;
-    bool m_rebuildingHome = false;
 };

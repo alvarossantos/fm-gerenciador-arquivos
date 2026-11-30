@@ -95,6 +95,78 @@ QAction *actionNamed(QMenu *menu, const QString &text)
     return nullptr;
 }
 
+QAction *actionByObjectName(QMenu *menu, const QString &name)
+{
+    if (!menu)
+        return nullptr;
+    for (QAction *a : menu->actions())
+        if (a->objectName() == name)
+            return a;
+    return nullptr;
+}
+
+void openPlacesContextMenuAt(QListWidget *places, const QPoint &pos)
+{
+    QContextMenuEvent ev(QContextMenuEvent::Mouse, pos, places->viewport()->mapToGlobal(pos));
+    QApplication::sendEvent(places->viewport(), &ev);
+}
+
+struct PlacesMenuSnapshot {
+    static constexpr int NotShown = -99;
+    int index = NotShown;
+    QStringList objectNames;
+    QHash<QString, QString> texts;
+    QHash<QString, bool> enabled;
+
+    bool has(const QString &name) const { return objectNames.contains(name); }
+};
+
+void closePopups();
+
+// O menu é uma variável local da production code: capturar o QMenu* não
+// serviria depois do exec(). Guardar o que o hook vê enquanto o menu vive.
+PlacesMenuSnapshot capturePlacesMenu(const std::function<void()> &trigger,
+                                     const QString &actionToTrigger = QString())
+{
+    PlacesMenuSnapshot snap;
+    setPlacesMenuHookForTests([&snap, actionToTrigger](QMenu *menu, int index) {
+        snap.index = index;
+        QPointer<QAction> chosen;
+        for (QAction *a : menu->actions()) {
+            snap.objectNames << a->objectName();
+            snap.texts.insert(a->objectName(), a->text());
+            snap.enabled.insert(a->objectName(), a->isEnabled());
+            if (a->objectName() == actionToTrigger)
+                chosen = a;
+        }
+        if (chosen) {
+            QTimer::singleShot(0, [chosen] {
+                if (chosen)
+                    chosen->trigger();
+                closePopups();
+            });
+        } else {
+            QTimer::singleShot(0, [] { closePopups(); });
+        }
+    });
+    const auto reset = qScopeGuard([] { setPlacesMenuHookForTests({}); });
+    trigger();
+    QApplication::processEvents();
+    return snap;
+}
+
+QListWidgetItem *findPlaceItem(QListWidget *places, const QString &path)
+{
+    const QString clean = QDir::cleanPath(path);
+    for (int i = 0; i < places->count(); ++i) {
+        QListWidgetItem *it = places->item(i);
+        if (it->data(Qt::UserRole).toString() == clean
+            && !it->data(FileTab::PlaceSectionRole).isValid())
+            return it;
+    }
+    return nullptr;
+}
+
 void acceptName(const QString &name)
 {
     QInputDialog *dlg = nullptr;
@@ -495,6 +567,8 @@ private slots:
     void menuShortcutsByPreset();
     void menuTargetsUnchanged();
     void nonModalFromMenu();
+    void placesMenuOffersAddFavoriteWithoutFavorites();
+    void placesAddedFavoriteSurvivesReopen();
 };
 
 void FileTabTest::navigationBackForwardUp()
@@ -3819,6 +3893,174 @@ void FileTabTest::homeLocationsOnlyShowExistingPlaces()
     QCOMPARE(chips->item(0)->data(Qt::UserRole).toString(), ok);
     emit chips->itemClicked(chips->item(0));
     QCOMPARE(tab.currentPath(), ok);
+}
+
+void FileTabTest::placesMenuOffersAddFavoriteWithoutFavorites()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QSettings config(QDir(dir.path()).filePath(QStringLiteral("sem-favoritos.ini")),
+                     QSettings::IniFormat);
+    FavoritesModel model(&config);
+    QVERIFY(model.items().isEmpty());
+
+    const QString place = QDir(dir.path()).filePath(QStringLiteral("lugar"));
+    QVERIFY(QDir().mkpath(place));
+    setPlacesForTests(QStringList{place});
+    const auto restorePlaces = qScopeGuard([] { setPlacesForTests({}); });
+
+    FileTab tab(dir.path());
+    tab.setFavorites(&model);
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    auto *places = tab.findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+
+    const QString addLabel = QString::fromUtf8("Adicionar pasta aos favoritos…");
+    const auto checkAddOnly = [&](const PlacesMenuSnapshot &snap) {
+        QVERIFY2(snap.index != PlacesMenuSnapshot::NotShown, "hook do menu da lateral não disparou");
+        QVERIFY2(snap.has(QStringLiteral("favoriteAddAction")), "ação de adicionar ausente no menu");
+        QCOMPARE(snap.texts.value(QStringLiteral("favoriteAddAction")), addLabel);
+        QVERIFY(snap.enabled.value(QStringLiteral("favoriteAddAction")));
+        QVERIFY(!snap.has(QStringLiteral("favoriteOpenAction")));
+        QVERIFY(!snap.has(QStringLiteral("favoriteFixAction")));
+        QVERIFY(!snap.has(QStringLiteral("favoriteRemoveAction")));
+    };
+    const auto emptyPoint = [places] {
+        const QRect vp = places->viewport()->rect();
+        for (int y = vp.top() + 4; y <= vp.bottom() - 4; y += 6)
+            for (int x = vp.left() + 4; x <= vp.right() - 4; x += 6)
+                if (!places->itemAt(QPoint(x, y)))
+                    return QPoint(x, y);
+        return QPoint();
+    };
+
+    for (UiPreset preset : {UiPreset::Compact, UiPreset::Balanced, UiPreset::Advanced}) {
+        tab.applyUiPreferences(defaultUiPreferences(preset));
+
+        QListWidgetItem *plain = findPlaceItem(places, place);
+        QVERIFY(plain);
+        QVERIFY(!plain->data(FileTab::FavoriteIndexRole).isValid());
+        const QRect itemRect = places->visualItemRect(plain);
+        QVERIFY(!itemRect.isEmpty());
+        PlacesMenuSnapshot snap = capturePlacesMenu([&] {
+            openPlacesContextMenuAt(places, itemRect.center());
+        });
+        checkAddOnly(snap);
+        QCOMPARE(snap.index, -1);
+
+        const QPoint empty = emptyPoint();
+        QVERIFY2(!places->itemAt(empty), "falta espaço vazio na lateral para o teste");
+        snap = capturePlacesMenu([&] { openPlacesContextMenuAt(places, empty); });
+        checkAddOnly(snap);
+        QCOMPARE(snap.index, -1);
+
+        places->setCurrentItem(nullptr);
+        QVERIFY(!places->currentItem());
+        snap = capturePlacesMenu([&] { QTest::keyClick(places, Qt::Key_Menu); });
+        checkAddOnly(snap);
+        QCOMPARE(snap.index, -1);
+
+        places->setCurrentItem(nullptr);
+        QVERIFY(!places->currentItem());
+        snap = capturePlacesMenu([&] {
+            QTest::keyClick(places, Qt::Key_F10, Qt::ShiftModifier);
+        });
+        checkAddOnly(snap);
+        QCOMPARE(snap.index, -1);
+    }
+
+    const QString picked = QDir(dir.path()).filePath(QStringLiteral("adicionada"));
+    QVERIFY(QDir().mkpath(picked));
+    setFixPathDialogHookForTests([picked](const QString &) { return picked; });
+    const auto restoreHook = qScopeGuard([] { setFixPathDialogHookForTests({}); });
+    QListWidgetItem *plain = findPlaceItem(places, place);
+    QVERIFY(plain);
+    const QRect itemRect = places->visualItemRect(plain);
+    const PlacesMenuSnapshot added = capturePlacesMenu([&] {
+        openPlacesContextMenuAt(places, itemRect.center());
+    }, QStringLiteral("favoriteAddAction"));
+    checkAddOnly(added);
+    QCOMPARE(model.items().size(), 1);
+    QCOMPARE(model.items().first().path, QDir::cleanPath(picked));
+
+    // Regressão: o centro da área visível só posiciona o menu. Mesmo com um
+    // favorito sob ele, um teclado sem item corrente não deve gerar ações de item.
+    for (int i = 0; i < 30; ++i) {
+        const QString extra = QDir(dir.path()).filePath(QStringLiteral("extra-%1").arg(i));
+        QVERIFY(QDir().mkpath(extra));
+        QVERIFY(model.add(extra));
+    }
+    tab.resize(360, 260);
+    QApplication::processEvents();
+    tab.applyUiPreferences(defaultUiPreferences(UiPreset::Advanced));
+    QListWidgetItem *pivot = nullptr;
+    for (int i = 0; i < places->count(); ++i) {
+        QListWidgetItem *it = places->item(i);
+        if (!it->isHidden() && it->data(FileTab::FavoriteIndexRole).isValid()) {
+            pivot = it;
+            break;
+        }
+    }
+    QVERIFY(pivot);
+    places->scrollToItem(pivot, QAbstractItemView::PositionAtCenter);
+    QApplication::processEvents();
+    const QPoint center = places->viewport()->rect().center();
+    QListWidgetItem *under = places->itemAt(center);
+    QVERIFY2(under && under->data(FileTab::FavoriteIndexRole).isValid(),
+             "um favorito precisa estar sob o centro da área visível");
+
+    places->setCurrentItem(nullptr);
+    QVERIFY(!places->currentItem());
+    const PlacesMenuSnapshot atCenter = capturePlacesMenu([&] {
+        QTest::keyClick(places, Qt::Key_Menu);
+    });
+    checkAddOnly(atCenter);
+    QCOMPARE(atCenter.index, -1);
+}
+
+void FileTabTest::placesAddedFavoriteSurvivesReopen()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = QDir(dir.path()).filePath(QStringLiteral("nova-pasta"));
+    QVERIFY(QDir().mkpath(folder));
+    const QString place = QDir(dir.path()).filePath(QStringLiteral("outro-lugar"));
+    QVERIFY(QDir().mkpath(place));
+    setPlacesForTests(QStringList{place});
+    const auto restorePlaces = qScopeGuard([] { setPlacesForTests({}); });
+
+    QSettings config(QDir(dir.path()).filePath(QStringLiteral("favoritos.ini")),
+                     QSettings::IniFormat);
+    FavoritesModel model(&config);
+    QVERIFY(model.items().isEmpty());
+
+    FileTab tab(dir.path());
+    tab.setFavorites(&model);
+    tab.applyUiPreferences(defaultUiPreferences(UiPreset::Advanced));
+    auto *places = tab.findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QListWidgetItem *plain = findPlaceItem(places, place);
+    QVERIFY(plain);
+    const QRect itemRect = places->visualItemRect(plain);
+
+    setFixPathDialogHookForTests([folder](const QString &) { return folder; });
+    const auto restoreHook = qScopeGuard([] { setFixPathDialogHookForTests({}); });
+    const PlacesMenuSnapshot snap = capturePlacesMenu([&] {
+        openPlacesContextMenuAt(places, itemRect.center());
+    }, QStringLiteral("favoriteAddAction"));
+    QVERIFY2(snap.has(QStringLiteral("favoriteAddAction")), "ação de adicionar ausente no menu");
+    QCOMPARE(model.items().size(), 1);
+    QCOMPARE(model.items().first().path, QDir::cleanPath(folder));
+
+    config.sync();
+    QSettings reopened(config.fileName(), QSettings::IniFormat);
+    FavoritesModel reopenedModel(&reopened);
+    FileTab tab2(dir.path());
+    tab2.setFavorites(&reopenedModel);
+    auto *places2 = tab2.findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places2);
+    QVERIFY2(findPlaceItem(places2, folder), "favorito adicionado não reapareceu na lateral");
 }
 
 QTEST_MAIN(FileTabTest)
