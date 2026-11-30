@@ -1,32 +1,104 @@
-# Validação — página Início (Issue #9, recorte 1)
+# Validação — Início com Locais e favoritos na lateral (Issue #9)
 
 Data: 2026-11-29. Branch: `feat/pagina-inicio` (worktree `/tmp/opencode/fm-favoritos`),
-base `origin/main@688e580`. Sessão iNiR/Ryoku sobre compositor Umbriel/Wayland,
-Qt 6.12, build nativo (sem container).
+código validado em `2284ad0`, base `origin/main@688e580`. Sessão iNiR/Ryoku
+sobre compositor Umbriel/Wayland, Qt 6.12, build nativo (sem container).
 
-## Gates executados
+As seções abaixo descrevem o **recorte atual**: a página Início mostra apenas
+Locais e a adição de favoritos passou a acontecer no menu único da lateral.
+O registro do recorte anterior (grade de favoritos no Início, arraste, capturas
+OCR e benches pareados antigos) foi movido para o final, como histórico — ele
+não descreve mais o comportamento vigente.
+
+## Escopo e critérios atuais
+
+- `61af43f` removeu a grade de favoritos, o botão **Adicionar favorito…**, a
+  alça de arraste, o delegate e o seletor QSS órfão da página Início. O Início
+  mantém título, faixa de Locais, rota `fm://inicio` e operações bloqueadas.
+- `2284ad0` concentrou a edição no menu da lateral:
+  **Adicionar pasta aos favoritos…** (`favoriteAddAction`) está sempre
+  disponível, incluindo lista vazia, item não-favorito, área vazia e teclado
+  sem item corrente. O item corrente, quando existe, continua oferecendo
+  `Abrir`, `Abrir em nova aba`, `Mover para cima/baixo`, `Corrigir caminho…`
+  e `Remover favorito`. O menu de contexto da pasta preserva
+  **★ Fixar nos favoritos**.
+- A lateral foi validada manualmente pelo usuário. O gesto manual da grade de
+  favoritos do Início saiu do escopo com a remoção da grade; as limitações de
+  `QDrag` descritas no histórico não são mais critério em aberto.
+
+## Gates executados no estado final
+
+Comandos executados do brief, na ordem indicada (`nproc` = 16):
 
 | Gate | Comando | Resultado |
 |---|---|---|
-| Diff limpo | `git diff --check` | ✅ sem saída |
-| Build Release | `cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON && cmake --build build-release -j4` | ✅ 0 warnings, 0 errors |
-| Testes Debug | `ctest --test-dir build-debug -V` | ✅ 8/8 (12.66 s) |
-| Testes Release | `ctest --test-dir build-release -V` | ✅ 8/8 (12.48 s, 56 casos em `operations_test`) |
-| Teste da paleta | `ctest --test-dir build-debug -R mainwindow_test -V` | ✅ `homeWidgetsInheritActivePalette` verde após o qss |
-| Revisão do PR #25 — Debug | `ctest --test-dir build-debug -V` | ✅ 8/8 (73 casos em `mainwindow_test`) |
-| Revisão do PR #25 — Release | `cmake --build build-release -j4 && ctest --test-dir build-release -V` | ✅ 0 warnings, 8/8 (12,85 s) |
-| Hit box dos cartões — Debug | `cmake --build build-debug -j4 && ctest --test-dir build-debug` | ✅ 0 warnings, 8/8 (13,26 s); 93 casos em `filetab_test` |
-| Hit box dos cartões — Release | `cmake --build build-release -j4 && ctest --test-dir build-release` | ✅ 0 warnings, 8/8 (12,68 s) |
-| Reordenação e persistência — Debug | `cmake --build build-debug -j4 && ctest --test-dir build-debug` | ✅ 0 warnings, 8/8 (13,64 s); 94 casos em `filetab_test` |
-| Reordenação e persistência — Release | `cmake --build build-release -j4 && ctest --test-dir build-release` | ✅ 0 warnings, 8/8 (12,41 s) |
+| Diff limpo | `git diff --check` | ✅ exit 0, sem saída |
+| Build Release | `cmake --build build-release -j$(nproc)` | ✅ exit 0, 0 warnings / 0 errors (`/tmp/opencode/task3-build-release.log`) |
+| Build Debug | `cmake --build build-debug -j$(nproc)` | ✅ exit 0, 0 warnings / 0 errors (`/tmp/opencode/task3-build-debug.log`) |
+| Testes Release | `ctest --test-dir build-release --output-on-failure` | ✅ 8/8, 12,05 s (`/tmp/opencode/task3-ctest-release.log`) |
+| Testes Debug | `ctest --test-dir build-debug --output-on-failure` | ✅ 8/8, 12,92 s (`/tmp/opencode/task3-ctest-debug.log`) |
 
-O teste `homeWidgetsInheritActivePalette` foi escrito primeiro e confirmado
-vermelho antes de `src/ThemeManager.cpp` ganhar o seletor
-`QPushButton#homeAddFavorite` (TDD). O delegate continua pintando apenas com
-`opt.palette`; o qss do botão reusa `outline`, `surface_container`,
-`on_surface`, `surface_bright` e `Highlight`, sem cores literais.
+Testes direcionados em Release (cada execução com `QT_QPA_PLATFORM=offscreen`;
+o total inclui `initTestCase`/`cleanupTestCase`): `placesMenuOffersAddFavoriteWithoutFavorites`,
+`placesAddedFavoriteSurvivesReopen`, `homeShowsOnlyLocations`,
+`homeTabFocusOrderStartsAtLocations` e `fixFromContextMenuUpdatesBothTabs`,
+`fixActionDisabledWhenAlreadyFavorite`, `favoritesSurviveRestart` — todos PASS,
+0 failed. O build Debug também compilou sem avisos.
 
-## Bench de primeira pintura
+## Cobertura do menu único da lateral
+
+`tests/filetab_test.cpp` (`2284ad0`):
+
+- `placesMenuOffersAddFavoriteWithoutFavorites`: para `Compact`, `Balanced` e
+  `Advanced`, com `FavoritesModel` vazio em `QSettings` `IniFormat`, cobre
+  clique direito em item não-favorito, clique direito em área vazia,
+  `Menu` e `Shift+F10` com `setCurrentItem(nullptr)`. Em cada caminho exige o
+  hook do menu, texto exato `Adicionar pasta aos favoritos…`, `objectName`
+  `favoriteAddAction`, ação habilitada, ausência das ações de item e índice
+  `-1`. Um caso dispara a ação com hook de diálogo e confirma o favorito no
+  modelo. Caso de não-regressão: 30 favoritos com um deles sob o centro da
+  viewport, sem item corrente, ainda abrem apenas a ação de adicionar.
+- `placesAddedFavoriteSurvivesReopen`: adiciona pelo menu da lateral, faz
+  `config.sync()`, reabre `QSettings`/`FavoritesModel`/`FileTab` e confirma o
+  caminho na lateral listado novamente como favorito.
+- `homeShowsOnlyLocations` e `homeTabFocusOrderStartsAtLocations`: página
+  Início sem `homeFavorites` nem `homeAddFavorite`, com `homeLocations`
+  presente; o foco após o título vai direto para os Locais.
+- Menu da pasta preservado por `fixFromContextMenuUpdatesBothTabs` e
+  `fixActionDisabledWhenAlreadyFavorite` (`tests/mainwindow_test.cpp`).
+
+## Bench final de primeira pintura
+
+Comando exato (em `build-release`): `for i in 1 2 3 4 5 6 7; do ./fm --bench 2>&1 | tail -1; done`.
+Critério: descartar a 1ª rodada, mediana das 6 restantes ≤ 180 ms.
+Saída bruta em `/tmp/opencode/task3-bench-final-raw.txt`.
+
+| Rodada | Saída |
+|---|---|
+| 1 (descartada) | `tempo até a primeira pintura: 161 ms` |
+| 2 | `tempo até a primeira pintura: 147 ms` |
+| 3 | `tempo até a primeira pintura: 131 ms` |
+| 4 | `tempo até a primeira pintura: 140 ms` |
+| 5 | `tempo até a primeira pintura: 132 ms` |
+| 6 | `tempo até a primeira pintura: 141 ms` |
+| 7 | `tempo até a primeira pintura: 164 ms` |
+
+Rodadas mantidas em ordem: 147, 131, 140, 132, 141, 164 ms. Ordenadas:
+131, 132, 140, 141, 147, 164 ms → **mediana 140,5 ms ≤ 180 ms: gate aprovado
+nesta execução**. Load médio 7,08 no início e no fim; governor `performance`
+(nas séries históricas o governor era `powersave`). A mediana anterior da
+própria máquina ficou em 199–201 ms no regime não aquecido e 162,5 ms no
+pareado; a série atual é comparável apenas como regime `performance` com load
+alto. A aprovação é desta série, não uma garantia de reprodutibilidade entre
+sessões — o histórico abaixo registra a oscilação e o aceite do regime aquecido.
+
+## Registro histórico (recorte 1 — superado)
+
+Todo o conteúdo a partir daqui documenta a grade de favoritos no Início, o
+arraste e as capturas daquele recorte. Foi preservado para rastreabilidade;
+os critérios vigentes estão nas seções acima.
+
+### Bench de primeira pintura (séries antigas)
 
 Comando: `for i in 1 2 3 4 5 6 7; do ./build-release/fm --bench 2>&1 | tail -1; done`.
 Critério do plano: descartar a 1ª rodada, mediana das 6 restantes ≤ 180 ms.
@@ -78,7 +150,7 @@ evidência de regressão, mas sem aprovação limpa do gate de 180 ms. Novas
 medições devem rodar em sessão sem Electron/shell ativos antes de fechar o
 critério de performance.
 
-## Nova comparação pareada (mesma sessão, ordem alternada)
+### Nova comparação pareada (mesma sessão, ordem alternada)
 
 Script `/tmp/opencode/fm-drag/bench-paired.sh`: 7 pares por sessão, 7
 rodadas por binário, 1ª rodada descartada, `LC_ALL=C`. Binários `Release`
@@ -106,7 +178,7 @@ critério de fechamento do bench — HEAD ≤ 180 ms nos 13 pares aquecidos e
 posição/aquecimento do ambiente. Gate de performance encerrado por decisão
 explícita, não por presunção.
 
-## Correções da revisão do PR #25
+### Correções da revisão do PR #25
 
 Quatro pontos levantados na revisão, cada um com teste RED antes da correção:
 
@@ -117,7 +189,7 @@ Quatro pontos levantados na revisão, cada um com teste RED antes da correção:
 | `homePageHidesPreviewPanel` | prévia vazia da Avançada ocupava a página Início | `m_previewWanted` preserva a preferência e `goTo` reaplica `setPreviewVisible` fora do Início (`FileTab.cpp:1033`, `FileTab.h:220`) |
 | Rótulos dos cartões (visual) | `opt.rect` de 63–90 px, `decorationSize` 48 px → área de texto com largura negativa; grade parecia vazia | delegate usa a célula do `QListView` (`visualRect` + `gridSize`) e `SE_ItemViewItemDecoration`; `gridSize` 180×100 (`FileTab.cpp:518`, `:723`) |
 
-### Segunda rodada da revisão — hit box dos cartões
+#### Segunda rodada da revisão — hit box dos cartões
 
 Medição direta em `homeTabFocusOrderReachesAddButtonAndLocations` mostrou
 `visualRect` de 150×46 contra `gridSize` 180×100: o delegate pintava uma
@@ -187,7 +259,7 @@ limitação de ambiente em
 `docs/superpowers/validation/2026-11-28-operacoes-em-segundo-plano.md:187`.
 `filetab_test` e `mainwindow_test` passaram. Local: 8/8 em Debug e Release.
 
-## Validação visual (iNiR, paleta da shell)
+### Validação visual (iNiR, paleta da shell)
 
 Paleta: `/home/alvaro/.local/state/quickshell/user/generated/app-palette.json`.
 Config isolada por preset em `/home/alvaro/fm-capture-workspace/config/final-<preset>`
@@ -224,7 +296,7 @@ cartão foi obtida com `Tab`, `Tab`, `Down` (a ordem de foco observada foi
 - `fm 'fm://inicio'` abre com título **Início**, `currentDirectory()` na
   pasta pessoal e Nova janela apontando para a pasta pessoal.
 
-## Estado
+### Estado naquele recorte
 
 - Correções da revisão commitadas e publicadas no PR #25.
 - Bench pareado refeito em duas sessões: regime aquecido ≤ 180 ms nos dois
@@ -233,9 +305,25 @@ cartão foi obtida com `Tab`, `Tab`, `Down` (a ordem de foco observada foi
   encerrado.
 - Correção do drop em `IconMode` publicada: `indexesMoved` agora sincroniza
   modelo, lateral e persistência; coberta por teste que falha sem o fix.
-- Gesto manual no Wayland pendente: arraste da alça na grade, ordem na
-  grade/lateral e persistência após reiniciar devem ser reconfirmados pelo
-  usuário com o binário corrigido. A lateral já foi reportada como funcional.
+- Gesto manual no Wayland pendente naquele momento: arraste da alça na grade,
+  ordem na grade/lateral e persistência após reiniciar. A lateral foi
+  reportada como funcional pelo usuário; a grade foi removida no recorte
+  seguinte, encerrando esse item.
 - CTest 8/8 em Debug e Release; `git diff --check` limpo; builds sem warnings.
 - PR #25 permanece aberto com `Refs #9`; Issue #9 permanece aberta; nenhum
   merge sem aprovação explícita.
+
+## Estado final do recorte atual
+
+- Início com apenas Locais (`61af43f`) e adição de favoritos pelo menu único
+  da lateral (`2284ad0`); o botão e a grade do Início não existem mais.
+- Gates finais: `git diff --check` limpo, builds Release/Debug sem warnings e
+  8/8 nos dois conjuntos de testes. Bench final: mediana 140,5 ms contra o
+  limite de 180 ms, aprovado nesta execução (regime `performance`).
+- Cobertura automatizada dos quatro caminhos do menu da lateral nos três
+  presets, da lista vazia, da reabertura do `QSettings` e da preservação da
+  ação **★ Fixar nos favoritos** no menu da pasta. Gesto manual da lateral
+  validado pelo usuário; gesto manual da grade fora do escopo.
+- PR #25 (`feat/pagina-inicio` → `main`) permanece OPEN com `Refs #9` na
+  primeira linha; Issue #9 permanece aberta com recentes, lixeira e
+  preferência de abertura como pendências. Sem merge sem aprovação explícita.
