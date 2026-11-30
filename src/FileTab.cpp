@@ -30,6 +30,7 @@
 #include <QMimeData>
 #include <QMimeDatabase>
 #include <QPainter>
+#include <QPair>
 #include <QPalette>
 #include <QPointer>
 #include <QProcess>
@@ -514,7 +515,10 @@ public:
 
         const bool broken = !(opt.state & QStyle::State_Enabled);
         const QFontMetrics fm(opt.font);
-        QRect text = opt.rect.adjusted(opt.decorationSize.width() + 10, 2, -20, -2);
+        const auto *view = qobject_cast<const QListView *>(option.widget);
+        const QRect deco = view ? view->style()->subElementRect(
+            QStyle::SE_ItemViewItemDecoration, &opt, view) : QRect();
+        QRect text = opt.rect.adjusted(6, deco.bottom() - opt.rect.top() + 2, -6, -2);
         painter->save();
         painter->setClipRect(text);
         painter->setPen(opt.palette.color(broken ? QPalette::LinkVisited : QPalette::Text));
@@ -544,7 +548,9 @@ public:
         const QSize base = QStyledItemDelegate::sizeHint(option, index);
         if (!index.data(FileTab::FavoriteIndexRole).isValid())
             return base;
-        return QSize(base.width(), QFontMetrics(option.font).height() * 2 + 8);
+        const auto *view = qobject_cast<const QListView *>(option.widget);
+        const QSize grid = view ? view->gridSize() : QSize();
+        return grid.isValid() ? grid : base;
     }
 };
 
@@ -621,7 +627,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_model->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::AllDirs);
     m_proxy = new ThumbnailProxy(m_model, this);
     connect(m_model, &QFileSystemModel::directoryLoaded, this, [this](const QString &dir) {
-        if (dir == m_path && selectedPaths().isEmpty())
+        if (dir == currentDirectory() && selectedPaths().isEmpty())
             onSelectionChanged();
     });
 
@@ -653,6 +659,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
 
     // ----- visão em ícones (miniaturas) -----
     m_icons = new QListView;
+    m_icons->setObjectName(QStringLiteral("fileIcons"));
     m_icons->setModel(m_proxy);
     m_icons->setSelectionModel(m_tree->selectionModel());
     m_icons->setViewMode(QListView::IconMode);
@@ -684,6 +691,41 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_stack = new QStackedWidget;
     m_stack->addWidget(m_tree);
     m_stack->addWidget(m_icons);
+    m_homePage = new QWidget;
+    m_homePage->setObjectName(QStringLiteral("homePage"));
+    auto *homeLayout = new QVBoxLayout(m_homePage);
+    homeLayout->setContentsMargins(16, 12, 16, 12);
+    homeLayout->setSpacing(8);
+    auto *homeTitle = new QLabel(tr("Início"), m_homePage);
+    QFont titleFont = homeTitle->font();
+    titleFont.setBold(true);
+    titleFont.setPointSize(titleFont.pointSize() + 4);
+    homeTitle->setFont(titleFont);
+    homeTitle->setObjectName(QStringLiteral("homeTitle"));
+    auto *locationsLabel = new QLabel(tr("Locais"), m_homePage);
+    locationsLabel->setObjectName(QStringLiteral("homeLocationsLabel"));
+    m_homeLocations = new QListWidget(m_homePage);
+    m_homeLocations->setObjectName(QStringLiteral("homeLocations"));
+    m_homeLocations->setViewMode(QListWidget::IconMode);
+    m_homeLocations->setFlow(QListWidget::LeftToRight);
+    m_homeLocations->setResizeMode(QListWidget::Adjust);
+    m_homeLocations->setMovement(QListWidget::Static);
+    m_homeLocations->setIconSize(QSize(24, 24));
+    m_homeLocations->setGridSize(QSize(150, 44));
+    m_homeLocations->setSpacing(6);
+    m_homeLocations->setFocusPolicy(Qt::StrongFocus);
+    connect(m_homeLocations, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
+        goTo(it->data(Qt::UserRole).toString());
+    });
+
+    m_homeLocations->installEventFilter(this);
+
+    homeLayout->addWidget(homeTitle);
+    homeLayout->addWidget(locationsLabel);
+    homeLayout->addWidget(m_homeLocations);
+    m_stack->addWidget(m_homePage);
+
+    rebuildHome();
 
     // ----- painel de lugares -----
     m_places = new FavoritesListWidget;
@@ -699,7 +741,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_places->setDefaultDropAction(Qt::MoveAction);
     m_places->installEventFilter(this);
     connect(m_places, &QListWidget::customContextMenuRequested, this,
-            [this](const QPoint &pos) { showPlacesContextMenu(pos); });
+            [this](const QPoint &pos) { showPlacesContextMenu(pos, m_places->itemAt(pos)); });
     connect(m_places->model(), &QAbstractItemModel::rowsMoved, this,
             [this] { applyFavoriteOrder(); });
 
@@ -747,6 +789,10 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
         if (it->data(PlaceSectionRole).toString() == QStringLiteral("control")) {
             if (it->data(PlaceGroupRole).toString() == QStringLiteral("control-customize"))
                 emit customizeRequested();
+            return;
+        }
+        if (it->data(Qt::UserRole).toString() == HomeRoute) {
+            goTo(HomeRoute);
             return;
         }
         if (it->data(FavoriteIndexRole).isValid()) {
@@ -806,14 +852,19 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     auto sc = [this](const QKeySequence &ks, auto fn) {
         auto *s = new QShortcut(ks, this, fn);
         s->setContext(Qt::WidgetWithChildrenShortcut);
+        return s;
     };
     sc(QKeySequence::Copy, [this] { copyToClipboard(false, selectedPaths()); });
     sc(QKeySequence::Cut, [this] { copyToClipboard(true, selectedPaths()); });
     sc(QKeySequence::Paste, [this] { paste(); });
-    sc(QKeySequence(Qt::Key_Delete), [this] { trashSelected(selectedPaths()); });
-    sc(QKeySequence(Qt::SHIFT | Qt::Key_Delete), [this] { deleteSelected(selectedPaths()); });
-    sc(QKeySequence(Qt::Key_F2), [this] { renameCurrent(pathOf(currentView()->currentIndex())); });
+    m_deleteShortcut = sc(QKeySequence(Qt::Key_Delete),
+                          [this] { trashSelected(selectedPaths()); });
+    m_shiftDeleteShortcut = sc(QKeySequence(Qt::SHIFT | Qt::Key_Delete),
+                               [this] { deleteSelected(selectedPaths()); });
+    m_f2Shortcut = sc(QKeySequence(Qt::Key_F2),
+                      [this] { renameCurrent(pathOf(currentView()->currentIndex())); });
 
+    m_realPath = startPath == HomeRoute ? QDir::homePath() : QDir::cleanPath(startPath);
     goTo(startPath);
 }
 
@@ -857,6 +908,18 @@ QStringList FileTab::selectedPaths() const
 
 void FileTab::updatePlacesSelection()
 {
+    if (isHome()) {
+        for (int i = 0; i < m_places->count(); ++i) {
+            if (m_places->item(i)->data(PlaceGroupRole).toString() == QStringLiteral("home")) {
+                m_places->setCurrentItem(m_places->item(i));
+                return;
+            }
+        }
+        m_places->setCurrentItem(nullptr);
+        m_places->clearSelection();
+        return;
+    }
+
     const QString current = QDir::cleanPath(m_path);
     const QStringList currentParts = current.split(QLatin1Char('/'), Qt::SkipEmptyParts);
 
@@ -899,16 +962,19 @@ void FileTab::updatePlacesSelection()
 
 bool FileTab::goTo(const QString &path, bool addHistory)
 {
+    const bool home = path == HomeRoute;
     const QFileInfo fi(path);
-    if (!fi.isDir()) {
+    if (!home && !fi.isDir()) {
         emit statusMessage(tr("Pasta inválida: %1").arg(path));
         return false;
     }
-    if (!fi.isReadable()) {
+    if (!home && !fi.isReadable()) {
         emit statusMessage(tr("Sem permissão para abrir: %1").arg(path));
         return false;
     }
-    const QString abs = QDir::cleanPath(fi.absoluteFilePath());
+    const QString abs = home ? HomeRoute : QDir::cleanPath(fi.absoluteFilePath());
+    if (!home)
+        m_realPath = abs;
 
     if (addHistory) {
         if (m_histIdx >= 0 && m_history.value(m_histIdx) == abs) {
@@ -921,16 +987,42 @@ bool FileTab::goTo(const QString &path, bool addHistory)
     }
 
     m_path = abs;
-    m_model->setRootPath(abs);
-    const QModelIndex idx = m_proxy->mapFromSource(m_model->index(abs));
-    m_tree->setRootIndex(idx);
-    m_icons->setRootIndex(idx);
+    setPreviewVisible(m_previewWanted);
+    const auto enableFileShortcuts = [this](bool enabled) {
+        if (m_deleteShortcut)
+            m_deleteShortcut->setEnabled(enabled);
+        if (m_shiftDeleteShortcut)
+            m_shiftDeleteShortcut->setEnabled(enabled);
+        if (m_f2Shortcut)
+            m_f2Shortcut->setEnabled(enabled);
+    };
+    enableFileShortcuts(!home);
     m_tree->clearSelection();
+    if (home) {
+        rebuildHome();
+        m_stack->setCurrentWidget(m_homePage);
+    } else {
+        m_model->setRootPath(abs);
+        const QModelIndex idx = m_proxy->mapFromSource(m_model->index(abs));
+        m_tree->setRootIndex(idx);
+        m_icons->setRootIndex(idx);
+        m_stack->setCurrentWidget(m_iconMode ? static_cast<QWidget *>(m_icons)
+                                             : static_cast<QWidget *>(m_tree));
+    }
     updatePreview();
     updatePlacesSelection();
 
     emit pathChanged(abs);
-    emit titleChanged(abs == QLatin1String("/") ? QStringLiteral("/") : fi.fileName());
+    emit titleChanged(home ? tr("Início")
+                           : (abs == QLatin1String("/") ? QStringLiteral("/") : fi.fileName()));
+    return true;
+}
+
+bool FileTab::blockHomeAction()
+{
+    if (!isHome())
+        return false;
+    emit statusMessage(tr("Ação indisponível no Início"));
     return true;
 }
 
@@ -945,12 +1037,12 @@ void FileTab::refreshModel()
     model->setReadOnly(false);
     model->setFilter(oldModel->filter());
     auto *proxy = new ThumbnailProxy(model, this);
-    model->setRootPath(m_path);
+    model->setRootPath(currentDirectory());
 
     m_model = model;
     m_proxy = proxy;
 
-    const QModelIndex rootIndex = m_proxy->mapFromSource(m_model->index(m_path));
+    const QModelIndex rootIndex = m_proxy->mapFromSource(m_model->index(currentDirectory()));
     m_tree->setModel(m_proxy);
     m_icons->setModel(m_proxy);
     m_icons->setSelectionModel(m_tree->selectionModel());
@@ -960,7 +1052,7 @@ void FileTab::refreshModel()
     connect(m_tree->selectionModel(), &QItemSelectionModel::selectionChanged, this,
             [this] { onSelectionChanged(); });
     connect(m_model, &QFileSystemModel::directoryLoaded, this, [this](const QString &dir) {
-        if (dir == m_path && selectedPaths().isEmpty())
+        if (dir == currentDirectory() && selectedPaths().isEmpty())
             onSelectionChanged();
     });
 
@@ -1006,6 +1098,8 @@ void FileTab::forward()
 
 void FileTab::up()
 {
+    if (blockHomeAction())
+        return;
     QDir d(m_path);
     if (d.cdUp())
         goTo(d.absolutePath());
@@ -1030,6 +1124,7 @@ void FileTab::setFavorites(FavoritesModel *model)
     if (m_favorites)
         connect(m_favorites, &FavoritesModel::changed, this, &FileTab::rebuildPlaces);
     rebuildPlaces();
+    rebuildHome();
 }
 
 void FileTab::toggleFavoritesSection()
@@ -1055,8 +1150,10 @@ void FileTab::rebuildPlaces()
         if (it->data(PlaceSectionRole).isValid() || it->data(FavoriteIndexRole).isValid())
             continue;
         const QString path = it->data(Qt::UserRole).toString();
-        if (!path.isEmpty())
-            entries.append({it->icon(), it->text(), path});
+        if (path.isEmpty() || path == HomeRoute
+            || it->data(PlaceGroupRole).toString() == QStringLiteral("home"))
+            continue;
+        entries.append({it->icon(), it->text(), path});
     }
 
     m_places->clear();
@@ -1080,6 +1177,12 @@ void FileTab::rebuildPlaces()
     };
 
     const bool compact = m_ui.preset == UiPreset::Compact;
+    auto *home = new QListWidgetItem(
+        QIcon::fromTheme(QStringLiteral("go-home"), QIcon::fromTheme(QStringLiteral("user-home"))),
+        tr("Início"), m_places);
+    home->setData(Qt::UserRole, HomeRoute);
+    home->setData(PlaceGroupRole, QStringLiteral("home"));
+    home->setFlags(home->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled));
     addSection(tr("Lugares"), QStringLiteral("places"));
     for (const Entry &entry : entries) {
         auto *it = new QListWidgetItem(entry.icon, entry.label, m_places);
@@ -1136,6 +1239,85 @@ void FileTab::rebuildPlaces()
     updatePlacesSelection();
 }
 
+void FileTab::rebuildHome()
+{
+    if (!m_homeLocations)
+        return;
+
+    const QSignalBlocker locationsBlocker(m_homeLocations);
+    m_homeLocations->clear();
+    QStringList paths = placesForTests;
+    if (paths.isEmpty()) {
+        const struct { QStandardPaths::StandardLocation loc; const char *name; const char *icon; } defs[] = {
+            {QStandardPaths::HomeLocation, "Pasta pessoal", "user-home"},
+            {QStandardPaths::DocumentsLocation, "Documentos", "folder-documents"},
+            {QStandardPaths::DownloadLocation, "Downloads", "folder-download"},
+            {QStandardPaths::PicturesLocation, "Imagens", "folder-pictures"},
+            {QStandardPaths::MusicLocation, "Músicas", "folder-music"},
+            {QStandardPaths::MoviesLocation, "Vídeos", "folder-videos"},
+        };
+        for (const auto &d : defs)
+            paths << QStandardPaths::writableLocation(d.loc);
+    }
+    for (const QString &path : paths) {
+        if (path.isEmpty() || !QDir(path).exists())
+            continue;
+        const QString clean = QDir::cleanPath(path);
+        QString label = clean == QDir::homePath() ? tr("Pasta pessoal") : QFileInfo(clean).fileName();
+        QString icon = QStringLiteral("folder");
+        if (placesForTests.isEmpty()) {
+            if (clean == QDir::homePath()) {
+                label = tr("Pasta pessoal");
+                icon = QStringLiteral("user-home");
+            } else if (path == QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)) {
+                label = tr("Documentos");
+                icon = QStringLiteral("folder-documents");
+            } else if (path == QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)) {
+                label = tr("Downloads");
+                icon = QStringLiteral("folder-download");
+            } else if (path == QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)) {
+                label = tr("Imagens");
+                icon = QStringLiteral("folder-pictures");
+            } else if (path == QStandardPaths::writableLocation(QStandardPaths::MusicLocation)) {
+                label = tr("Músicas");
+                icon = QStringLiteral("folder-music");
+            } else if (path == QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)) {
+                label = tr("Vídeos");
+                icon = QStringLiteral("folder-videos");
+            }
+        }
+        auto *it = new QListWidgetItem(QIcon::fromTheme(icon, QIcon::fromTheme("folder")),
+                                       label, m_homeLocations);
+        it->setData(Qt::UserRole, clean);
+        it->setFlags(it->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled));
+    }
+}
+
+void FileTab::addFavoriteViaDialog()
+{
+    if (!m_favorites) {
+        emit statusMessage(tr("Favoritos indisponíveis"));
+        return;
+    }
+    const QString chosen = fixPathDialogHook
+        ? fixPathDialogHook(QString())
+        : QFileDialog::getExistingDirectory(this, tr("Adicionar favorito"), currentDirectory());
+    if (chosen.isEmpty())
+        return;
+    if (!m_favorites->add(chosen)) {
+        const QString clean = QDir::cleanPath(chosen);
+        bool duplicate = false;
+        for (const FavoritesModel::Favorite &favorite : m_favorites->items()) {
+            if (favorite.path == clean) {
+                duplicate = true;
+                break;
+            }
+        }
+        emit statusMessage(duplicate ? tr("Caminho já está nos favoritos")
+                                     : tr("Não foi possível adicionar o favorito"));
+    }
+}
+
 void FileTab::applyFavoriteOrder()
 {
     if (m_rebuilding || !m_favorites)
@@ -1176,7 +1358,8 @@ void FileTab::applyUiPreferences(const UiPreferences &prefs)
 void FileTab::setIconMode(bool icons)
 {
     m_iconMode = icons;
-    m_stack->setCurrentWidget(icons ? static_cast<QWidget *>(m_icons) : static_cast<QWidget *>(m_tree));
+    if (!isHome())
+        m_stack->setCurrentWidget(icons ? static_cast<QWidget *>(m_icons) : static_cast<QWidget *>(m_tree));
 }
 
 void FileTab::setZoom(int percent)
@@ -1206,7 +1389,8 @@ void FileTab::setGridLegends(bool size, bool date)
 
 void FileTab::setPreviewVisible(bool visible)
 {
-    m_previewPanel->setVisible(visible);
+    m_previewWanted = visible;
+    m_previewPanel->setVisible(visible && !isHome());
     updatePreview();
 }
 
@@ -1425,10 +1609,22 @@ void FileTab::showContextMenu(const QPoint &pos)
     menu.exec(v->viewport()->mapToGlobal(pos));
 }
 
-void FileTab::showPlacesContextMenu(const QPoint &pos)
+void FileTab::showPlacesContextMenu(const QPoint &pos, QListWidgetItem *target)
 {
-    QListWidgetItem *item = m_places->itemAt(pos);
-    if (!item || !item->data(FavoriteIndexRole).isValid() || !m_favorites)
+    QMenu menu(this);
+    QAction *add = menu.addAction(tr("Adicionar pasta aos favoritos…"), this,
+                                  [this] { addFavoriteViaDialog(); });
+    add->setObjectName(QStringLiteral("favoriteAddAction"));
+    appendFavoriteActions(&menu, target);
+    if (placesMenuHook)
+        placesMenuHook(&menu, target && target->data(FavoriteIndexRole).isValid()
+                                  ? target->data(FavoriteIndexRole).toInt() : -1);
+    menu.exec(m_places->viewport()->mapToGlobal(pos));
+}
+
+void FileTab::appendFavoriteActions(QMenu *menu, QListWidgetItem *item)
+{
+    if (!menu || !item || !item->data(FavoriteIndexRole).isValid() || !m_favorites)
         return;
     const int index = item->data(FavoriteIndexRole).toInt();
     if (index < 0 || index >= m_favorites->count())
@@ -1437,10 +1633,9 @@ void FileTab::showPlacesContextMenu(const QPoint &pos)
     const bool available = QDir(path).exists();
     m_places->setCurrentItem(item);
 
-    QMenu menu(this);
-    const auto add = [&menu](const QString &text, const QString &name, bool enabled,
-                             const std::function<void()> &fn) {
-        QAction *action = menu.addAction(text, fn);
+    const auto add = [menu](const QString &text, const QString &name, bool enabled,
+                            const std::function<void()> &fn) {
+        QAction *action = menu->addAction(text, fn);
         action->setObjectName(name);
         action->setEnabled(enabled);
         return action;
@@ -1475,14 +1670,18 @@ void FileTab::showPlacesContextMenu(const QPoint &pos)
         if (m_favorites->remove(index))
             emit statusMessage(tr("Favorito removido"));
     });
-
-    if (placesMenuHook)
-        placesMenuHook(&menu, index);
-    menu.exec(m_places->viewport()->mapToGlobal(pos));
 }
 
 bool FileTab::eventFilter(QObject *obj, QEvent *event)
 {
+    if (obj == m_homeLocations && event->type() == QEvent::KeyPress) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        QListWidgetItem *current = m_homeLocations->currentItem();
+        if (current && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+            goTo(current->data(Qt::UserRole).toString());
+            return true;
+        }
+    }
     if (obj == m_places && event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
         QListWidgetItem *current = m_places->currentItem();
@@ -1494,10 +1693,21 @@ bool FileTab::eventFilter(QObject *obj, QEvent *event)
             toggleFavoritesSection();
             return true;
         }
-        if (current && current->data(FavoriteIndexRole).isValid()
-            && (key->key() == Qt::Key_Menu
-                || (key->key() == Qt::Key_F10 && (key->modifiers() & Qt::ShiftModifier)))) {
-            showPlacesContextMenu(m_places->visualItemRect(current).center());
+        const bool contextKey = key->key() == Qt::Key_Menu
+            || (key->key() == Qt::Key_F10 && (key->modifiers() & Qt::ShiftModifier));
+        if (contextKey) {
+            if (current) {
+                showPlacesContextMenu(m_places->visualItemRect(current).center(), current);
+            } else {
+                // Sem item corrente o centro só posiciona o menu: um favorito
+                // sob ele não vira alvo das ações de item.
+                showPlacesContextMenu(m_places->viewport()->rect().center(), nullptr);
+            }
+            return true;
+        }
+        if (current && current->data(Qt::UserRole).toString() == HomeRoute
+            && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+            goTo(HomeRoute);
             return true;
         }
         if (current && current->data(FavoriteIndexRole).isValid()
@@ -1804,6 +2014,8 @@ void FileTab::copyPathsToClipboard(const QStringList &paths)
 
 void FileTab::paste()
 {
+    if (blockHomeAction())
+        return;
     const QMimeData *md = QGuiApplication::clipboard()->mimeData();
     if (!md || !md->hasUrls())
         return;
@@ -1868,6 +2080,8 @@ void FileTab::paste()
 
 void FileTab::trashSelected(const QStringList &paths)
 {
+    if (blockHomeAction())
+        return;
     int ok = 0, fail = 0;
     for (const QString &p : paths)
         QFile::moveToTrash(p) ? ++ok : ++fail;
@@ -1878,6 +2092,8 @@ void FileTab::trashSelected(const QStringList &paths)
 
 void FileTab::deleteSelected(const QStringList &paths)
 {
+    if (blockHomeAction())
+        return;
     if (paths.isEmpty())
         return;
     const auto r = QMessageBox::warning(
@@ -1895,6 +2111,8 @@ void FileTab::deleteSelected(const QStringList &paths)
 
 void FileTab::renameCurrent(const QString &path)
 {
+    if (blockHomeAction())
+        return;
     if (path.isEmpty())
         return;
     const QModelIndex src = m_model->index(path);
@@ -1907,6 +2125,8 @@ void FileTab::renameCurrent(const QString &path)
 
 void FileTab::showProperties(const QString &path)
 {
+    if (blockHomeAction())
+        return;
     auto *dialog = new PropertiesDialog(path, m_ui, this);
     dialog->show();
     if (propertiesDialogHook)
@@ -1915,6 +2135,8 @@ void FileTab::showProperties(const QString &path)
 
 void FileTab::openTerminal(const QString &dir)
 {
+    if (blockHomeAction())
+        return;
     const QString program = terminalProgram();
     if (program.isEmpty()) {
         emit statusMessage(tr("Nenhum terminal disponível"));
@@ -1935,6 +2157,8 @@ void FileTab::openTerminal(const QString &dir)
 
 void FileTab::newFolder()
 {
+    if (blockHomeAction())
+        return;
     bool ok = false;
     const QString name = QInputDialog::getText(this, tr("Nova pasta"), tr("Nome:"), QLineEdit::Normal,
                                                tr("Nova pasta"), &ok).trimmed();
@@ -1954,6 +2178,8 @@ void FileTab::newFolder()
 
 void FileTab::newFile(const QString &suggested, const QString &content, bool executable)
 {
+    if (blockHomeAction())
+        return;
     bool ok = false;
     const QString name = QInputDialog::getText(this, tr("Novo arquivo"), tr("Nome:"), QLineEdit::Normal,
                                                suggested, &ok).trimmed();
@@ -1982,6 +2208,8 @@ void FileTab::newFile(const QString &suggested, const QString &content, bool exe
 
 void FileTab::newFromTemplate(const QString &templatePath)
 {
+    if (blockHomeAction())
+        return;
     const QString dst = uniquePath(m_path, QFileInfo(templatePath).fileName());
     if (copyRecursive(templatePath, dst))
         emit statusMessage(tr("Criado: %1").arg(QFileInfo(dst).fileName()));
@@ -2062,6 +2290,8 @@ QProcess *FileTab::runBsdtar(const QStringList &args, const QString &okMessage,
 
 void FileTab::compress(const QStringList &paths)
 {
+    if (blockHomeAction())
+        return;
     if (paths.isEmpty())
         return;
     const QStringList formats{"zip", "tar.gz", "tar.xz", "tar.zst", "tar.bz2", "7z"};
@@ -2179,6 +2409,8 @@ void FileTab::compress(const QStringList &paths)
 
 void FileTab::extract(const QString &archive, bool intoFolder)
 {
+    if (blockHomeAction())
+        return;
     const QString destDir = m_path;
     QString dest = destDir;
     if (intoFolder) {

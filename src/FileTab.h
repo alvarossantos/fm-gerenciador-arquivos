@@ -20,11 +20,13 @@ class QFileSystemModel;
 class QLabel;
 class QListView;
 class QListWidget;
+class QListWidgetItem;
 class QMenu;
 class QPoint;
 class QMenu;
 class QProcess;
 class QProgressDialog;
+class QShortcut;
 class QStackedWidget;
 class QTreeView;
 class DensityDelegate;
@@ -71,6 +73,7 @@ public:
     static constexpr int PlaceSectionRole = Qt::UserRole + 1;
     static constexpr int PlaceGroupRole = Qt::UserRole + 2;
     static constexpr int FavoriteIndexRole = Qt::UserRole + 3;
+    static inline const QString HomeRoute = QStringLiteral("fm://inicio");
 
     void setFavorites(FavoritesModel *model);
     void applyUiPreferences(const UiPreferences &prefs);
@@ -80,6 +83,8 @@ public:
 
     QString desktopFileForId(const QString &id) const;
     QString currentPath() const { return m_path; }
+    bool isHome() const { return m_path == HomeRoute; }
+    QString currentDirectory() const { return isHome() ? m_realPath : m_path; }
     bool canGoBack() const { return m_histIdx > 0; }
     bool canGoForward() const { return m_histIdx < m_history.size() - 1; }
 
@@ -115,11 +120,13 @@ signals:
 
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override;
+    bool blockHomeAction();
 
 private slots:
     void rebuildPlaces();
+    void rebuildHome();
     void toggleFavoritesSection();
-    void showPlacesContextMenu(const QPoint &pos);
+    void showPlacesContextMenu(const QPoint &pos, QListWidgetItem *target = nullptr);
     void applyFavoriteOrder();
 
 private:
@@ -137,6 +144,8 @@ private:
     void onSelectionChanged();
     void updatePreview();
     void updatePlacesSelection();
+    void addFavoriteViaDialog();
+    void appendFavoriteActions(QMenu *menu, QListWidgetItem *item);
 
     void copyToClipboard(bool cut, const QStringList &paths);
     void paste();
@@ -167,12 +176,15 @@ private:
     QTreeView *m_tree;
     QListView *m_icons;
     QStackedWidget *m_stack;
+    QWidget *m_homePage = nullptr;
+    QListWidget *m_homeLocations = nullptr;
     QListWidget *m_places;
     QWidget *m_previewPanel;
     QLabel *m_previewImage;
     QLabel *m_previewInfo;
 
     QString m_path;
+    QString m_realPath;
     QStringList m_history;
     QStringList m_shutdownStatuses;
     std::vector<std::function<void()>> m_shutdownGuards;
@@ -195,9 +207,13 @@ private:
     QAction *m_zoomInAct = nullptr;
     QAction *m_zoomOutAct = nullptr;
     QAction *m_zoomResetAct = nullptr;
+    QShortcut *m_deleteShortcut = nullptr;
+    QShortcut *m_shiftDeleteShortcut = nullptr;
+    QShortcut *m_f2Shortcut = nullptr;
     DensityDelegate *m_densityDelegate = nullptr;
     GridLegendDelegate *m_gridLegendDelegate = nullptr;
     UiPreferences m_ui;
+    bool m_previewWanted = false;
     FavoritesModel *m_favorites = nullptr;
     bool m_favoritesCollapsed = false;
     bool m_rebuilding = false;

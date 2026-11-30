@@ -42,6 +42,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QThread>
 #include <QTimer>
 #include <QToolBar>
@@ -166,7 +167,7 @@ QStringList viewItemNames(QAbstractItemView *view)
 QListView *iconViewOf(FileTab *tab)
 {
     for (QListView *candidate : tab->findChildren<QListView *>())
-        if (candidate->viewMode() == QListView::IconMode)
+        if (candidate->objectName() == QStringLiteral("fileIcons"))
             return candidate;
     return nullptr;
 }
@@ -459,6 +460,15 @@ class MainWindowTest : public QObject
     Q_OBJECT
 
 private slots:
+    void homeEntryIsFirstAndUniqueAcrossPresetsAndEdits();
+    void homeEntryOpensWithEnter();
+    void homeRouteUpdatesToolbarAndBreadcrumb();
+    void directHomeRouteUsesRealDirectoryAndTitle();
+    void newTabAndWindowFromHomeUseRealDirectory();
+    void favoritesSyncAcrossSidebarAndTabs();
+    void upActionIsDisabledOnHome();
+    void homeWidgetsInheritActivePalette();
+    void homePageHidesPreviewPanel();
     void placesHighlightFollowsGoToBackForward();
     void placesHighlightUsesAncestorRules();
     void placesHighlightRejectsPrefixCollision();
@@ -587,6 +597,24 @@ void MainWindowTest::viewModeSwitchesBothWaysFromToolbarAndContextMenu()
     verifyMode(false);
     switchFromContextMenu(QStringLiteral("Grade de ícones"));
     verifyMode(true);
+}
+
+void MainWindowTest::homePageHidesPreviewPanel()
+{
+    TempConfig config;
+    QTemporaryDir dir;
+    MainWindow w(dir.path());
+    w.show();
+    auto *tab = w.findChild<FileTab *>();
+    auto *panel = tab->findChild<QWidget *>(QStringLiteral("previewPanel"));
+    QVERIFY(panel);
+
+    w.applyUiPreferences(defaultUiPreferences(UiPreset::Advanced));
+    QVERIFY2(panel->isVisible(), "prévia da Avançada não está visível na pasta real");
+    tab->goTo(FileTab::HomeRoute);
+    QVERIFY2(!panel->isVisible(), "prévia vazia permanece visível na página Início");
+    tab->goTo(QDir::cleanPath(dir.path()));
+    QVERIFY2(panel->isVisible(), "prévia não voltou ao sair do Início");
 }
 
 void MainWindowTest::placesHighlightFollowsGoToBackForward()
@@ -3534,6 +3562,179 @@ void MainWindowTest::validFavoriteOpensWithEnter()
     QTest::keyClick(places, Qt::Key_Return);
     QApplication::processEvents();
     QCOMPARE(tab->currentPath(), QDir::cleanPath(target));
+}
+
+void MainWindowTest::homeEntryIsFirstAndUniqueAcrossPresetsAndEdits()
+{
+    QTemporaryDir dir;
+    TempConfig config;  // isola XDG_CONFIG_HOME e QSettings da config real
+    MainWindow w(dir.path());
+    auto *model = w.favorites();
+    QVERIFY(model->add(dir.path()));
+    auto *places = w.findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    const auto countHome = [places] {
+        int n = 0;
+        for (int i = 0; i < places->count(); ++i)
+            if (places->item(i)->data(Qt::UserRole).toString() == FileTab::HomeRoute)
+                ++n;
+        return n;
+    };
+    QCOMPARE(countHome(), 1);
+    QCOMPARE(places->item(0)->data(Qt::UserRole).toString(), FileTab::HomeRoute);
+    QVERIFY(!places->item(0)->isHidden());
+    for (UiPreset preset : {UiPreset::Compact, UiPreset::Balanced, UiPreset::Advanced}) {
+        qobject_cast<FileTab *>(w.findChild<QTabWidget *>()->currentWidget())->applyUiPreferences(defaultUiPreferences(preset));
+        QCOMPARE(countHome(), 1);
+        QVERIFY(!places->item(0)->isHidden());
+    }
+    QVERIFY(model->remove(0));
+    QVERIFY(model->add(dir.path()));
+    QCOMPARE(countHome(), 1);
+}
+
+void MainWindowTest::homeEntryOpensWithEnter()
+{
+    TempConfig config;
+    QTemporaryDir dir;
+    MainWindow w(dir.path());
+    w.show();
+    auto *tab = w.findChild<FileTab *>();
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QCOMPARE(places->item(0)->data(Qt::UserRole).toString(), FileTab::HomeRoute);
+    places->setCurrentItem(places->item(0));
+    QCOMPARE(tab->currentPath(), QDir::cleanPath(dir.path()));
+
+    QTest::keyClick(places, Qt::Key_Return);
+    QApplication::processEvents();
+    QVERIFY2(tab->isHome(), "Enter na entrada Início da lateral não navegou");
+    QCOMPARE(tab->currentPath(), FileTab::HomeRoute);
+}
+
+void MainWindowTest::homeRouteUpdatesToolbarAndBreadcrumb()
+{
+    QTemporaryDir dir;
+    TempConfig config;
+    MainWindow w(dir.path());
+    auto *places = w.findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    places->setCurrentRow(0);
+    emit places->itemClicked(places->item(0));
+    QVERIFY(qobject_cast<FileTab *>(w.findChild<QTabWidget *>()->currentWidget())->isHome());
+    QVERIFY(w.windowTitle().startsWith(QStringLiteral("Início — fm")));
+    QCOMPARE(w.findChild<QLineEdit *>(QStringLiteral("pathEdit"))->text(), FileTab::HomeRoute);
+    const auto crumbs = breadcrumbButtons(&w);
+    QCOMPARE(crumbs.size(), 1);
+    QCOMPARE(crumbs.first()->text(), QStringLiteral("Início"));
+    QCOMPARE(crumbs.first()->property("path").toString(), FileTab::HomeRoute);
+    findAction(&w, QStringLiteral("Voltar"))->trigger();
+    QVERIFY(!qobject_cast<FileTab *>(w.findChild<QTabWidget *>()->currentWidget())->isHome());
+    findAction(&w, QStringLiteral("Avançar"))->trigger();
+    QVERIFY(qobject_cast<FileTab *>(w.findChild<QTabWidget *>()->currentWidget())->isHome());
+}
+
+void MainWindowTest::directHomeRouteUsesRealDirectoryAndTitle()
+{
+    TempConfig config;
+    MainWindow w(FileTab::HomeRoute);
+    w.show();
+    auto *tabs = w.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    QCOMPARE(tabs->tabText(0), QStringLiteral("Início"));
+    auto *tab = qobject_cast<FileTab *>(tabs->widget(0));
+    QVERIFY(tab);
+    QVERIFY(tab->isHome());
+    QCOMPARE(tab->currentDirectory(), QDir::homePath());
+
+    QSignalSpy windows(&w, &MainWindow::newWindowRequested);
+    findAction(&w, QStringLiteral("Nova janela"))->trigger();
+    QCOMPARE(windows.count(), 1);
+    QCOMPARE(windows.at(0).at(0).toStringList().first(), QDir::homePath());
+}
+
+void MainWindowTest::newTabAndWindowFromHomeUseRealDirectory()
+{
+    QTemporaryDir dir;
+    TempConfig config;
+    MainWindow w(dir.path());
+    auto *places = w.findChild<QListWidget *>(QStringLiteral("places"));
+    places->setCurrentRow(0);
+    emit places->itemClicked(places->item(0));
+    QVERIFY(qobject_cast<FileTab *>(w.findChild<QTabWidget *>()->currentWidget())->isHome());
+    QSignalSpy windows(&w, &MainWindow::newWindowRequested);
+    findAction(&w, QStringLiteral("Nova aba"))->trigger();
+    QCOMPARE(qobject_cast<FileTab *>(w.findChild<QTabWidget *>()->currentWidget())->currentPath(), QDir::cleanPath(dir.path()));
+    findAction(&w, QStringLiteral("Nova janela"))->trigger();
+    QCOMPARE(windows.count(), 1);
+    QCOMPARE(windows.at(0).at(0).toStringList().first(), QDir::cleanPath(dir.path()));
+}
+
+void MainWindowTest::favoritesSyncAcrossSidebarAndTabs()
+{
+    QTemporaryDir dir;
+    TempConfig config;
+    MainWindow w(dir.path());
+    auto *model = w.favorites();
+    QSignalSpy changed(model, &FavoritesModel::changed);
+    QVERIFY(model->add(dir.path(), QStringLiteral("Alvo")));
+    auto tabs = w.findChild<QTabWidget *>();
+    findAction(&w, QStringLiteral("Nova aba"))->trigger();
+    QCOMPARE(tabs->count(), 2);
+    for (int i = 0; i < tabs->count(); ++i) {
+        auto *tab = qobject_cast<FileTab *>(tabs->widget(i));
+        auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+        int favorites = 0;
+        for (int j = 0; j < places->count(); ++j)
+            if (places->item(j)->data(FileTab::FavoriteIndexRole).isValid())
+                ++favorites;
+        QCOMPARE(favorites, 1);
+    }
+    QVERIFY(changed.count() > 0);
+}
+
+void MainWindowTest::upActionIsDisabledOnHome()
+{
+    QTemporaryDir dir;
+    TempConfig config;
+    MainWindow w(dir.path());
+    QAction *up = findAction(&w, QStringLiteral("Subir"));
+    QVERIFY(up);
+    QVERIFY(up->isEnabled());
+    auto *places = w.findChild<QListWidget *>(QStringLiteral("places"));
+    places->setCurrentRow(0);
+    emit places->itemClicked(places->item(0));
+    auto *tab = qobject_cast<FileTab *>(w.findChild<QTabWidget *>()->currentWidget());
+    QVERIFY(tab->isHome());
+    QVERIFY(!up->isEnabled());
+    up->trigger();        // trigger() ignora enabled
+    tab->up();            // exercita o guard da aba diretamente
+    QVERIFY(tab->isHome());
+}
+
+void MainWindowTest::homeWidgetsInheritActivePalette()
+{
+    QTemporaryDir dir;
+    QTemporaryFile theme;
+    QVERIFY(theme.open());
+    theme.write(R"({"primary":"#cc925c","surface":"#14110e","on_surface":"#f5f5f5","outline":"#4f4a46"})");
+    theme.flush();
+    const QPalette originalPalette = qApp->palette();
+    const QString originalStyle = qApp->styleSheet();
+    const auto restore = qScopeGuard([&originalPalette, &originalStyle] {
+        qApp->setPalette(originalPalette);
+        qApp->setStyleSheet(originalStyle);
+    });
+
+    ThemeManager manager;
+    manager.setThemeFile(theme.fileName());
+
+    MainWindow w(dir.path());
+    auto *page = w.findChild<QWidget *>(QStringLiteral("homePage"));
+    QVERIFY(page);
+    QCOMPARE(page->palette(), QApplication::palette());
+    QVERIFY(qApp->styleSheet().contains(
+        QApplication::palette().color(QPalette::Highlight).name()));
 }
 
 QTEST_MAIN(MainWindowTest)
