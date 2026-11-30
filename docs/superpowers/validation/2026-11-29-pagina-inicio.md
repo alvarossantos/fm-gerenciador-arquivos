@@ -148,7 +148,10 @@ persistência após reabrir o app.
 `QT_QPA_PLATFORM=offscreen` (`CMakeLists.txt:55`), onde
 `QDragManager::drag()` não tem transporte; `QTest` injeta via `notify` e
 `QDropEvent` sintético é descartado pelo `notify`. Com eventos nativos,
-`ydotool` não entrega ao compositor nesta sessão. Também foi tentado um injetor
+`ydotool` entrega movimentos e cliques ao compositor nesta sessão (após
+reiniciar o `ydotoold`), mas o mapeamento absoluto/relativo não é estável o
+bastante para reproduzir o `QDrag` completo; a origem/destino do drop não pôde
+ser travada. Também foi tentado um injetor
 XTEST próprio via XWayland (`DISPLAY=:0`, `libXtst` já instalada): o X server
 aceita `XTestFakeMotionEvent`/`XTestFakeButtonEvent`, mas o XWayland não repassa
 eventos sintéticos ao seat Wayland — nem um clique simples no botão
@@ -164,6 +167,19 @@ pelo mesmo caminho interno que `QAbstractItemView::dropEvent` executa no
 `mainwindow_test.cpp:3290`. O gesto visual da alça até a nova posição segue
 sem automação e **não** pode ser reportado como validado; a checagem da alça
 cobre apenas a regressão relatada.
+
+**Causa do arraste que "inicia mas não reordena":** no Qt 6.12.1,
+`QIconModeViewBase::filterDropEvent()` (`qlistview.cpp:2904-2945`) reposiciona o
+item com `moveItem()` e emite `indexesMoved`, sem chamar `dropMimeData()` — ou
+seja, sem `rowsMoved`. A grade (`IconMode`) e a lateral (`ListMode`) usam
+caminhos diferentes; por isso a lateral reordenava e a grade não. Correção:
+`FileTab` também escuta `QListView::indexesMoved` e reconstrói a ordem a partir
+das posições visuais (`visualItemRect`, ordenadas por y/x), chamando
+`FavoritesModel::reorder()`, que persiste e dispara `changed()` →
+`rebuildHome()`/`rebuildPlaces()`. O novo teste
+`homeFavoriteVisualMoveReordersAndPersists` bloqueia `rowsMoved`, emite
+`indexesMoved` e confirma grade, lateral e `QSettings` reaberto; falha sem a
+correção e passa com ela.
 
 CTest externo 7/8: único erro é `QVERIFY(createUnixSocket(socketPath))` em
 `tests/operations_test.cpp:783` (`bind()` → `EPERM`), já registrado como
@@ -215,8 +231,11 @@ cartão foi obtida com `Tab`, `Tab`, `Down` (a ordem de foco observada foi
   lados, Δ mediano +4 ms; primeira bateria da sessão oscila 190–200 ms em
   ambos os binários. Exceção aceita explicitamente pelo usuário; gate
   encerrado.
-- Gesto manual no Wayland pendente: arraste da alça, ordem na grade/lateral e
-  persistência após reiniciar devem ser confirmados pelo usuário (sem
-  controle de mouse neste agente e sem novos injetores).
+- Correção do drop em `IconMode` publicada: `indexesMoved` agora sincroniza
+  modelo, lateral e persistência; coberta por teste que falha sem o fix.
+- Gesto manual no Wayland pendente: arraste da alça na grade, ordem na
+  grade/lateral e persistência após reiniciar devem ser reconfirmados pelo
+  usuário com o binário corrigido. A lateral já foi reportada como funcional.
+- CTest 8/8 em Debug e Release; `git diff --check` limpo; builds sem warnings.
 - PR #25 permanece aberto com `Refs #9`; Issue #9 permanece aberta; nenhum
   merge sem aprovação explícita.

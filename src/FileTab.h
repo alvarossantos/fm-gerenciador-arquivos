@@ -148,6 +148,7 @@ private:
     void updatePlacesSelection();
     void addHomeFavorite();
     void applyHomeFavoriteOrder();
+    void applyHomeFavoriteVisualOrder();
 
     void copyToClipboard(bool cut, const QStringList &paths);
     void paste();

@@ -27,6 +27,7 @@
 #include <QListView>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QSignalBlocker>
 #include <QMimeData>
 #include <QPainter>
 #include <QPalette>
@@ -414,6 +415,7 @@ private slots:
     void homeFavoriteLabelClickOpensPath();
     void homeFavoriteReorderStartsOnlyFromHandle();
     void homeFavoriteDragReordersAndPersists();
+    void homeFavoriteVisualMoveReordersAndPersists();
     void homeTabFocusOrderReachesAddButtonAndLocations();
     void homeKeyboardEditsFavorites();
     void homeFavoriteContextMenuHasFavoriteActions();
@@ -3892,6 +3894,64 @@ void FileTabTest::homeFavoriteDragReordersAndPersists()
     QCOMPARE(persisted.at(0).path, QDir::cleanPath(b));
     QCOMPARE(persisted.at(1).path, QDir::cleanPath(c));
     QCOMPARE(persisted.at(2).path, QDir::cleanPath(a));
+}
+
+void FileTabTest::homeFavoriteVisualMoveReordersAndPersists()
+{
+    QTemporaryDir dir;
+    QTemporaryDir configDir;
+    QSettings config(QDir(configDir.path()).filePath(QStringLiteral("favorites.ini")),
+                     QSettings::IniFormat);
+    FavoritesModel model(&config);
+    const QString a = QDir(dir.path()).filePath(QStringLiteral("a"));
+    const QString b = QDir(dir.path()).filePath(QStringLiteral("b"));
+    const QString c = QDir(dir.path()).filePath(QStringLiteral("c"));
+    for (const QString &path : {a, b, c}) {
+        QVERIFY(QDir().mkpath(path));
+        QVERIFY(model.add(path, QFileInfo(path).fileName()));
+    }
+
+    FileTab tab(dir.path());
+    tab.setFavorites(&model);
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    tab.activateWindow();
+    QVERIFY(tab.goTo(FileTab::HomeRoute));
+    QApplication::processEvents();
+
+    auto *grid = tab.findChild<QListWidget *>(QStringLiteral("homeFavorites"));
+    auto *places = tab.findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(grid);
+    QVERIFY(places);
+
+    // IconMode sem rowsMoved: só a posição visual muda e indexesMoved é emitido.
+    {
+        const QSignalBlocker blocker(grid->model());
+        QListWidgetItem *moved = grid->takeItem(0);
+        grid->insertItem(2, moved);
+    }
+    QVERIFY(QMetaObject::invokeMethod(grid, "indexesMoved", Qt::DirectConnection,
+                                      Q_ARG(QModelIndexList, QModelIndexList())));
+    QApplication::processEvents();
+
+    const QVector<FavoritesModel::Favorite> reordered = model.items();
+    QCOMPARE(reordered.at(0).path, QDir::cleanPath(b));
+    QCOMPARE(reordered.at(1).path, QDir::cleanPath(c));
+    QCOMPARE(reordered.at(2).path, QDir::cleanPath(a));
+
+    auto rowIn = [](QListWidget *view, const QString &path) {
+        for (int i = 0; i < view->count(); ++i)
+            if (view->item(i)->data(Qt::UserRole).toString() == path)
+                return i;
+        return -1;
+    };
+    QVERIFY(rowIn(places, c) < rowIn(places, a));
+
+    config.sync();
+    QSettings reopenedConfig(config.fileName(), QSettings::IniFormat);
+    FavoritesModel reopened(&reopenedConfig);
+    QCOMPARE(reopened.items().at(0).path, QDir::cleanPath(b));
+    QCOMPARE(reopened.items().at(2).path, QDir::cleanPath(a));
 }
 
 void FileTabTest::homeTabFocusOrderReachesAddButtonAndLocations()

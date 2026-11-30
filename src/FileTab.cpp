@@ -30,6 +30,7 @@
 #include <QMimeData>
 #include <QMimeDatabase>
 #include <QPainter>
+#include <QPair>
 #include <QPalette>
 #include <QPointer>
 #include <QProcess>
@@ -49,6 +50,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <memory>
 #include <cerrno>
 #include <cstring>
@@ -734,6 +736,10 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
             });
     connect(m_homeFavorites->model(), &QAbstractItemModel::rowsMoved, this,
             [this] { applyHomeFavoriteOrder(); });
+    // IconMode move o item apenas na posição visual e emite indexesMoved,
+    // sem passar por rowsMoved. NH: sincroniza também esse caminho.
+    connect(m_homeFavorites, &QListView::indexesMoved, this,
+            [this] { applyHomeFavoriteVisualOrder(); });
 
     m_homeAddFavorite = new QPushButton(QIcon::fromTheme(QStringLiteral("bookmark-add"),
                                                           QIcon::fromTheme(QStringLiteral("folder-add"))),
@@ -1412,6 +1418,35 @@ void FileTab::applyHomeFavoriteOrder()
         if (index.isValid())
             order.append(index.toInt());
     }
+    if (!order.isEmpty())
+        m_favorites->reorder(order);
+}
+
+void FileTab::applyHomeFavoriteVisualOrder()
+{
+    if (m_rebuildingHome || !m_favorites)
+        return;
+
+    // QIconModeViewBase::filterDropEvent() reposiciona o item e emite
+    // indexesMoved sem alterar o model; a ordem real está nas posições visuais.
+    QVector<QPair<QPoint, int>> positioned;
+    for (int i = 0; i < m_homeFavorites->count(); ++i) {
+        QListWidgetItem *it = m_homeFavorites->item(i);
+        const QVariant index = it->data(FavoriteIndexRole);
+        if (!index.isValid())
+            continue;
+        positioned.append(qMakePair(m_homeFavorites->visualItemRect(it).topLeft(), index.toInt()));
+    }
+    std::sort(positioned.begin(), positioned.end(),
+              [](const QPair<QPoint, int> &a, const QPair<QPoint, int> &b) {
+                  if (a.first.y() != b.first.y())
+                      return a.first.y() < b.first.y();
+                  return a.first.x() < b.first.x();
+              });
+
+    QVector<int> order;
+    for (const auto &entry : positioned)
+        order.append(entry.second);
     if (!order.isEmpty())
         m_favorites->reorder(order);
 }
