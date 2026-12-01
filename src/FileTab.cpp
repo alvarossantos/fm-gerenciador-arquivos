@@ -41,6 +41,7 @@
 #include <QProcessEnvironment>
 #include <QProgressDialog>
 #include <QShortcut>
+#include <QGuiApplication>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -189,6 +190,8 @@ static QString suffixForFormat(const QString &fmt)
 
 RenameNoReplaceHook renameNoReplaceHook;
 ChmodHook chmodHook;
+OpenUrlHook openUrlHook;
+GioLaunchHook gioLaunchHook;
 
 static int applyChmod(const char *path, mode_t mode)
 {
@@ -463,6 +466,16 @@ void setFixPathDialogHookForTests(FixPathDialogHook hook)
 void setPlacesMenuHookForTests(PlacesMenuHook hook)
 {
     placesMenuHook = std::move(hook);
+}
+
+void setOpenUrlHookForTests(OpenUrlHook hook)
+{
+    openUrlHook = std::move(hook);
+}
+
+void setGioLaunchHookForTests(GioLaunchHook hook)
+{
+    gioLaunchHook = std::move(hook);
 }
 
 QRect favoriteDragHandleRect(const QRect &itemRect)
@@ -751,17 +764,23 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_stack->addWidget(m_recentesPage);
 
     connect(m_clearRecentesButton, &QPushButton::clicked, this, [this]() {
-        if (m_recentes)
+        if (!m_recentes || m_recentes->count() == 0)
+            return;
+        auto *box = new QMessageBox(this);
+        box->setWindowTitle(tr("Limpar histórico de Recentes"));
+        box->setText(tr("Tem certeza que deseja limpar o histórico de Recentes?"));
+        box->setInformativeText(tr("Isso remove apenas os registros, não os arquivos."));
+        box->setStandardButtons(QMessageBox::Yes | QMessageBox::No);
+        box->setDefaultButton(QMessageBox::No);
+        const int ret = box->exec();
+        box->deleteLater();
+        if (ret == QMessageBox::Yes)
             m_recentes->clear();
     });
     connect(m_recentesList, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
         const QString path = it->data(Qt::UserRole).toString();
         if (!path.isEmpty())
-            goTo(path);
-    });
-    connect(m_recentes, &RecentesModel::changed, this, [this]() {
-        if (m_stack->currentWidget() == m_recentesPage)
-            rebuildRecentes();
+            openRecentFile(path);
     });
 
     rebuildHome();
@@ -901,7 +920,12 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
         s->setContext(Qt::WidgetWithChildrenShortcut);
         return s;
     };
-    sc(QKeySequence::Copy, [this] { copyToClipboard(false, selectedPaths()); });
+    sc(QKeySequence::Copy, [this] {
+        if (m_stack->currentWidget() == m_recentesPage)
+            copyRecentPath();
+        else
+            copyToClipboard(false, selectedPaths());
+    });
     sc(QKeySequence::Cut, [this] { copyToClipboard(true, selectedPaths()); });
     sc(QKeySequence::Paste, [this] { paste(); });
     m_deleteShortcut = sc(QKeySequence(Qt::Key_Delete),
@@ -1155,10 +1179,27 @@ void FileTab::up()
 void FileTab::openPath(const QString &path)
 {
     const QFileInfo fi(path);
-    if (fi.isDir())
+    if (fi.isDir()) {
         goTo(path);
+        return;
+    }
+
+    bool opened = false;
+    if (openUrlHook)
+        opened = openUrlHook(QUrl::fromLocalFile(path));
     else
-        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+        opened = QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+
+    if (opened)
+        registerOpening(path);
+    else
+        emit statusMessage(tr("Falha ao abrir o arquivo"));
+}
+
+void FileTab::registerOpening(const QString &path)
+{
+    if (m_recentes)
+        m_recentes->add(path);
 }
 
 void FileTab::setFavorites(FavoritesModel *model)
@@ -1178,12 +1219,51 @@ void FileTab::setRecentesModel(RecentesModel *model)
 {
     if (m_recentes == model)
         return;
-    if (m_recentes)
+    if (m_recentes) {
         disconnect(m_recentes, &RecentesModel::changed, this, &FileTab::rebuildPlaces);
+        disconnect(m_recentes, &RecentesModel::changed, this, &FileTab::rebuildRecentes);
+    }
     m_recentes = model;
-    if (m_recentes)
+    if (m_recentes) {
+        connect(m_recentes, &RecentesModel::changed, this, &FileTab::rebuildRecentes);
         connect(m_recentes, &RecentesModel::changed, this, &FileTab::rebuildPlaces);
+    }
     rebuildPlaces();
+    rebuildRecentes();
+}
+
+void FileTab::openRecentFile(const QString &path)
+{
+    const QFileInfo fi(path);
+    if (!fi.exists()) {
+        emit statusMessage(tr("Arquivo não encontrado: %1").arg(path));
+        return;
+    }
+    if (fi.isDir()) {
+        goTo(path);
+        return;
+    }
+    bool opened = false;
+    if (openUrlHook)
+        opened = openUrlHook(QUrl::fromLocalFile(path));
+    else
+        opened = QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    if (opened)
+        registerOpening(path);
+    else
+        emit statusMessage(tr("Falha ao abrir o arquivo"));
+}
+
+void FileTab::copyRecentPath()
+{
+    auto *item = m_recentesList->currentItem();
+    if (!item)
+        return;
+    const QString path = item->data(Qt::UserRole).toString();
+    if (!path.isEmpty()) {
+        QClipboard *clipboard = QGuiApplication::clipboard();
+        clipboard->setText(path);
+    }
 }
 
 void FileTab::toggleFavoritesSection()
@@ -1269,6 +1349,13 @@ void FileTab::rebuildPlaces()
             it->setFlags(it->flags() | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
         }
     }
+    // Entrada Recentes na seção "Da aba" (visível nos três presets)
+    auto *recentesItem = new QListWidgetItem(QIcon::fromTheme("document-open-recent"),
+                                             tr("Recentes"), m_places);
+    recentesItem->setData(Qt::UserRole, RecentesRoute);
+    recentesItem->setData(PlaceGroupRole, QStringLiteral("tab"));
+    recentesItem->setFlags(recentesItem->flags() & ~(Qt::ItemIsDragEnabled
+                                                     | Qt::ItemIsDropEnabled));
     addControl(tr("Mais…"), QStringLiteral("control-more"));
     addSection(tr("Dispositivos"), QStringLiteral("devices"));
     addControl(tr("Personalizar…"), QStringLiteral("control-customize"));
@@ -1362,12 +1449,17 @@ void FileTab::rebuildRecentes()
 
     for (const RecentEntry &entry : m_recentes->items()) {
         bool available = m_recentes->isAvailable(m_recentesList->count());
+
+        // Nome e pasta na mesma linha: "nome · pasta"
+        const QString folder = QFileInfo(entry.path).dir().dirName();
+        const QString displayName = entry.folder.isEmpty() ? QFileInfo(entry.path).fileName()
+            : QStringLiteral("%1 · %2").arg(QFileInfo(entry.path).fileName(), folder);
+
         auto *it = new QListWidgetItem(QIcon::fromTheme("document-open-recent"),
-                                       QFileInfo(entry.path).fileName(), m_recentesList);
+                                       displayName, m_recentesList);
         it->setData(Qt::UserRole, entry.path);
         it->setToolTip(entry.path);
         if (!available) {
-            it->setData(Qt::UserRole + 10, true); // indisponível
             QFont font = it->font();
             font.setStrikeOut(true);
             it->setFont(font);
@@ -1385,7 +1477,20 @@ void FileTab::showRecentesPage()
     if (!m_recentes)
         return;
     rebuildRecentes();
+    // Atualizar a rota da aba para que Voltar/Avançar, título e seleção
+    // de lugares funcionem corretamente na página Recentes.
+    if (m_path != RecentesRoute) {
+        m_path = RecentesRoute;
+        m_histIdx = -1;
+        m_history.clear();
+        m_history << RecentesRoute;
+        m_histIdx = 0;
+    }
+    m_tree->clearSelection();
     m_stack->setCurrentWidget(m_recentesPage);
+    emit pathChanged(RecentesRoute);
+    emit titleChanged(tr("Recentes"));
+    updatePlacesSelection();
 }
 
 void FileTab::addFavoriteViaDialog()
@@ -1910,7 +2015,7 @@ void FileTab::addOpenWithMenu(QMenu *menu, const QString &path)
                                                       : QFileDialog::getOpenFileName(
                                                             this, tr("Escolher executável…"), m_path);
         if (!program.isEmpty())
-            launchProgram(program, QStringList{ path }, QString(), true);
+            launchProgram(program, QStringList{ path }, QString(), true, path);
     });
 
     const auto fill = [this, popup, chooser, path](const QStringList &ids) {
@@ -2025,11 +2130,19 @@ void FileTab::openWithDesktop(const QString &desktop, const QString &path)
         emit statusMessage(tr("Aplicativo não encontrado"));
         return;
     }
-    launchProgram(QStringLiteral("gio"), QStringList{QStringLiteral("launch"), desktop, path}, QString());
+    if (gioLaunchHook) {
+        if (gioLaunchHook(QStringList{QStringLiteral("launch"), desktop, path}) == 0)
+            registerOpening(path);
+        else
+            emit statusMessage(tr("Falha ao abrir o arquivo"));
+        return;
+    }
+    launchProgram(QStringLiteral("gio"), QStringList{QStringLiteral("launch"), desktop, path},
+                  QString(), true, path);
 }
 
 void FileTab::launchProgram(const QString &program, const QStringList &args, const QString &cwd,
-                            bool detached)
+                            bool detached, const QString &registerPath)
 {
     if (program.isEmpty())
         return;
@@ -2037,12 +2150,16 @@ void FileTab::launchProgram(const QString &program, const QStringList &args, con
     if (launchHook) {
         if (!launchHook(program, args, cwd))
             emit statusMessage(tr("Falha ao abrir o arquivo"));
+        else if (!registerPath.isEmpty())
+            registerOpening(registerPath);
         return;
     }
 
     if (detached) {
         if (!QProcess::startDetached(program, args, cwd))
             emit statusMessage(tr("Falha ao abrir o arquivo"));
+        else if (!registerPath.isEmpty())
+            registerOpening(registerPath);
         return;
     }
 
@@ -2061,11 +2178,14 @@ void FileTab::launchProgram(const QString &program, const QStringList &args, con
             guard->deleteLater();
     });
     connect(proc, &QProcess::finished, this,
-            [guard, failure, reported](int code, QProcess::ExitStatus status) {
-                if (status == QProcess::NormalExit && code == 0)
+            [guard, failure, reported, registerPath, this](int code, QProcess::ExitStatus status) {
+                if (status == QProcess::NormalExit && code == 0) {
                     *reported = true;
-                else
+                    if (!registerPath.isEmpty())
+                        registerOpening(registerPath);
+                } else {
                     failure();
+                }
                 if (guard)
                     guard->deleteLater();
             });

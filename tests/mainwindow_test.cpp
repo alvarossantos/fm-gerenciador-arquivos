@@ -3564,6 +3564,8 @@ void MainWindowTest::validFavoriteOpensWithEnter()
     QCOMPARE(tab->currentPath(), QDir::cleanPath(target));
 }
 
+
+
 void MainWindowTest::homeEntryIsFirstAndUniqueAcrossPresetsAndEdits()
 {
     QTemporaryDir dir;

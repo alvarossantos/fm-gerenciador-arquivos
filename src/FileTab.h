@@ -62,6 +62,10 @@ using FixPathDialogHook = std::function<QString(const QString &)>;
 void setFixPathDialogHookForTests(FixPathDialogHook hook);
 using PlacesMenuHook = std::function<void(QMenu *, int)>;
 void setPlacesMenuHookForTests(PlacesMenuHook hook);
+using OpenUrlHook = std::function<bool(const QUrl &)>;
+void setOpenUrlHookForTests(OpenUrlHook hook);
+using GioLaunchHook = std::function<int(const QStringList &)>;
+void setGioLaunchHookForTests(GioLaunchHook hook);
 
 QRect favoriteDragHandleRect(const QRect &itemRect);
 bool favoriteDragHandleAt(QListWidget *view, const QPoint &viewportPos);
@@ -76,9 +80,11 @@ public:
     static constexpr int PlaceGroupRole = Qt::UserRole + 2;
     static constexpr int FavoriteIndexRole = Qt::UserRole + 3;
     static inline const QString HomeRoute = QStringLiteral("fm://inicio");
+    static inline const QString RecentesRoute = QStringLiteral("fm://recentes");
 
     void setFavorites(FavoritesModel *model);
     void setRecentesModel(RecentesModel *model);
+    RecentesModel *recentesModel() const { return m_recentes; }
     void applyUiPreferences(const UiPreferences &prefs);
     void setOperationsEnabled(bool enabled) { m_operationsEnabled = enabled; }
     QString menuLabel(const QString &label, const QString &shortcut = QString()) const;
@@ -87,6 +93,7 @@ public:
     QString desktopFileForId(const QString &id) const;
     QString currentPath() const { return m_path; }
     bool isHome() const { return m_path == HomeRoute; }
+    bool isRecentes() const { return m_path == RecentesRoute; }
     QString currentDirectory() const { return isHome() ? m_realPath : m_path; }
     bool canGoBack() const { return m_histIdx > 0; }
     bool canGoForward() const { return m_histIdx < m_history.size() - 1; }
@@ -111,6 +118,9 @@ public:
     void setViewActions(QAction *list, QAction *grid, QAction *preview, QAction *hidden,
                         QAction *zoomIn, QAction *zoomOut, QAction *zoomReset);
 
+    static void setOpenUrlHookForTests(std::function<bool(const QUrl &)> hook);
+    static void setGioLaunchHookForTests(std::function<int(const QStringList &)> hook);
+
 signals:
     void zoomChanged(int percent);
     void sortChanged(int column, Qt::SortOrder order);
@@ -134,23 +144,28 @@ private slots:
     void showPlacesContextMenu(const QPoint &pos, QListWidgetItem *target = nullptr);
     void applyFavoriteOrder();
 
+public:
+    void openRecentFile(const QString &path);
+    void copyRecentPath();
+    void openPath(const QString &path);
+    void registerOpening(const QString &path);
+    void openWithDesktop(const QString &desktop, const QString &path);
+
 private:
     QAbstractItemView *currentView() const;
     QStringList selectedPaths() const;
     QString pathOf(const QModelIndex &proxyIndex) const;
-    void openPath(const QString &path);
     void showContextMenu(const QPoint &pos);
-    void addNewMenu(QMenu *menu);
     void addViewMenu(QMenu *menu);
     void addOpenWithMenu(QMenu *menu, const QString &path);
-    void openWithDesktop(const QString &desktop, const QString &path);
     void launchProgram(const QString &program, const QStringList &args, const QString &cwd,
-                       bool detached = false);
+                       bool detached = false, const QString &registerPath = QString());
     void onSelectionChanged();
     void updatePreview();
     void updatePlacesSelection();
     void addFavoriteViaDialog();
     void appendFavoriteActions(QMenu *menu, QListWidgetItem *item);
+    void addNewMenu(QMenu *menu);
 
     void copyToClipboard(bool cut, const QStringList &paths);
     void paste();
@@ -218,6 +233,7 @@ private:
     QShortcut *m_deleteShortcut = nullptr;
     QShortcut *m_shiftDeleteShortcut = nullptr;
     QShortcut *m_f2Shortcut = nullptr;
+    QShortcut *m_copyShortcut = nullptr;
     DensityDelegate *m_densityDelegate = nullptr;
     GridLegendDelegate *m_gridLegendDelegate = nullptr;
     UiPreferences m_ui;
