@@ -21,25 +21,41 @@ RecentesManager::RecentesManager(QSettings *settings, QObject *parent)
     m_worker->moveToThread(m_workerThread);
     m_workerThread->start();
 
+    // Capturar caminho e formato do settings na thread da interface, para
+    // não acessar m_settings de outra thread.
+    const QString settingsFileName = m_settings->fileName();
+    const QSettings::Format settingsFormat = m_settings->format();
+
     // Criar o QSettings do worker dentro da thread do worker, com o mesmo
-    // caminho do settings do manager para gravar no mesmo arquivo.
-    QMetaObject::invokeMethod(m_worker, [this]() {
-        m_workerSettings = new QSettings(m_settings->fileName(), m_settings->format());
+    // caminho do settings do manager para gravar no mesmo arquivo. O QSettings
+    // é filho do worker: quando o worker é deletado (deleteLater na thread do
+    // worker), o settings é destruído na mesma thread.
+    QMetaObject::invokeMethod(m_worker, [this, settingsFileName, settingsFormat]() {
+        m_workerSettings = new QSettings(settingsFileName, settingsFormat, m_worker);
         static_cast<RecentesWorker *>(m_worker)->setSettings(m_workerSettings);
     }, Qt::QueuedConnection);
+
+    // Ciclo de vida: quando a thread termina, o worker e seu settings são
+    // destruídos na própria thread do worker.
+    connect(m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
+    connect(m_workerThread, &QThread::finished, [this]() {
+        delete m_workerSettings;
+        m_workerSettings = nullptr;
+    });
 
     // O worker processa uma operação por vez na thread dedicada.
     connect(this, &RecentesManager::requestEnqueue, m_worker,
             &RecentesWorker::enqueue, Qt::QueuedConnection);
 
     // Quando o worker termina, atualiza o modelo visível na thread da interface
-    // com os itens já gravados no disco.
+    // com os itens já gravados no disco. Publicar o modelo ANTES de emitir
+    // finished(true), para que quem recebe o sinal leia a lista atualizada.
     connect(m_worker, &RecentesWorker::done, this, [this](bool ok, QVector<RecentEntry> items) {
-        Q_EMIT finished(ok);
         if (ok) {
             m_model->setItems(items);
             Q_EMIT changed();
         }
+        Q_EMIT finished(ok);
     });
 }
 
@@ -47,7 +63,6 @@ RecentesManager::~RecentesManager()
 {
     m_workerThread->quit();
     m_workerThread->wait();
-    delete m_worker;
     if (m_ownedSettings)
         delete m_ownedSettings;
 }

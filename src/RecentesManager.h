@@ -29,6 +29,8 @@ public:
     void add(const QString &path);
     void clear();
 
+    RecentesWorker *worker() const { return m_worker; }
+
 signals:
     void changed();
     void finished(bool ok);

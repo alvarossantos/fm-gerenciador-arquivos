@@ -59,6 +59,7 @@ void RecentesWorker::processNext()
     QLockFile lock(m_settings->fileName() + QStringLiteral(".recentes.lock"));
     QDir().mkpath(QFileInfo(lock.fileName()).absolutePath());
     lock.setStaleLockTime(std::chrono::milliseconds(30000));
+    Q_EMIT lockAttempting();
     if (!lock.tryLock(std::chrono::milliseconds(5000))) {
         Q_EMIT done(false, {});
         return;

@@ -1,6 +1,7 @@
 #include <QtTest>
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -13,6 +14,7 @@
 #include <chrono>
 
 #include "RecentesManager.h"
+#include "RecentesWorker.h"
 
 class RecentesManagerTest : public QObject
 {
@@ -147,23 +149,33 @@ void RecentesManagerTest::lockContentionDoesNotBlockUI()
 
     QVERIFY(manager.count() == 0);
 
+    // Conectar ao sinal lockAttempting do worker para sincronizar com o
+    // início da tentativa de aquisição do lock.
+    QSignalSpy lockAttemptingSpy(manager.worker(), &RecentesWorker::lockAttempting);
+
     // Segurar o lock externamente para forçar contenção.
     QLockFile externalLock(settingsFile + QStringLiteral(".recentes.lock"));
     externalLock.setStaleLockTime(std::chrono::milliseconds(1000));
     QVERIFY(externalLock.tryLock(std::chrono::milliseconds(1000)));
 
-    QSignalSpy spy(&manager, &RecentesManager::finished);
+    QSignalSpy finishedSpy(&manager, &RecentesManager::finished);
 
     // Enfileirar operações enquanto o lock está segurado externamente.
     manager.add(QStringLiteral("/tmp/fm-manager-contention-a"));
     manager.clear();
 
-    // A interface deve continuar processando eventos durante a contenção.
-    QVERIFY(QTest::qWaitFor([&manager] { return manager.count() == 0; }, 1000));
+    // Aguardar o worker iniciar a tentativa de lock (prova que ele não está
+    // travado e está processando a fila).
+    QVERIFY(lockAttemptingSpy.wait(5000));
+
+    // Enquanto o lock ainda está retido, confirmar que a interface continua
+    // processando eventos (o evento loop não está bloqueado).
+    QCoreApplication::processEvents();
+    QCOMPARE(manager.count(), 0);
 
     // Liberar o lock: o worker deve conseguir prosseguir.
     externalLock.unlock();
-    QVERIFY(spy.wait(5000));
+    QVERIFY(finishedSpy.wait(5000));
 
     // A lista visível deve estar vazia após a limpeza.
     QCOMPARE(manager.count(), 0);
@@ -182,28 +194,30 @@ void RecentesManagerTest::writeFailureKeepsListIntactThenRetries()
     s.remove(QStringLiteral("recentes/entries"));
     RecentesManager manager(&s);
 
-    QSignalSpy spy(&manager, &RecentesManager::finished);
+    QSignalSpy finishedSpy(&manager, &RecentesManager::finished);
 
     // Preencher a lista primeiro.
     manager.add(QStringLiteral("/tmp/fm-manager-preenchido"));
-    QVERIFY(spy.wait(5000));
+    QVERIFY(finishedSpy.wait(5000));
     QCOMPARE(manager.count(), 1);
+    QCOMPARE(manager.items().first().path, QStringLiteral("/tmp/fm-manager-preenchido"));
 
     // Tornar o arquivo de settings somente-leitura para forçar falha de gravação.
     QVERIFY(QFile::setPermissions(settingsFile, QFile::ReadOwner));
 
-    // Tentativa de gravação com arquivo bloqueado: deve falhar e a lista
-    // visível permanece intacta.
+    // Tentativa de gravação com arquivo bloqueado: deve falhar, a lista
+    // visível permanece intacta e finished(false) é emitido.
     manager.add(QStringLiteral("/tmp/fm-manager-falha"));
-    QVERIFY(spy.wait(5000));
+    QVERIFY(finishedSpy.wait(5000));
+    QCOMPARE(finishedSpy.last().first().toBool(), false);
     QCOMPARE(manager.count(), 1);
     QCOMPARE(manager.items().first().path, QStringLiteral("/tmp/fm-manager-preenchido"));
 
     // Restaurar permissão de escrita: a mesma instância consegue gravar agora.
-    QVERIFY(QFile::setPermissions(settingsFile,
-                                  QFile::ReadOwner | QFile::WriteOwner));
+    QVERIFY(QFile::setPermissions(settingsFile, QFile::ReadOwner | QFile::WriteOwner));
     manager.add(QStringLiteral("/tmp/fm-manager-retry"));
-    QVERIFY(spy.wait(5000));
+    QVERIFY(finishedSpy.wait(5000));
+    QCOMPARE(finishedSpy.last().first().toBool(), true);
     QCOMPARE(manager.count(), 2);
     QCOMPARE(manager.items().first().path, QStringLiteral("/tmp/fm-manager-retry"));
 

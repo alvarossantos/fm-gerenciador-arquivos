@@ -22,6 +22,7 @@ public slots:
 signals:
     void done(bool ok, QVector<RecentEntry> items);
     void idle();
+    void lockAttempting();
 
 private:
     QVector<RecentOp> takeAll();
