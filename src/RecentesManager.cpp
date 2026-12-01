@@ -1,7 +1,9 @@
 #include "RecentesManager.h"
 #include "RecentesWorker.h"
 
+#include <QEventLoop>
 #include <QMetaObject>
+#include <QTimer>
 
 RecentesManager::RecentesManager(QSettings *settings, QObject *parent)
     : QObject(parent), m_settings(settings)
@@ -35,13 +37,9 @@ RecentesManager::RecentesManager(QSettings *settings, QObject *parent)
         static_cast<RecentesWorker *>(m_worker)->setSettings(m_workerSettings);
     }, Qt::QueuedConnection);
 
-    // Ciclo de vida: quando a thread termina, o worker e seu settings são
-    // destruídos na própria thread do worker.
+    // Ciclo de vida: quando a thread termina, o worker (e seu QSettings filho)
+    // são destruídos na própria thread do worker.
     connect(m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
-    connect(m_workerThread, &QThread::finished, [this]() {
-        delete m_workerSettings;
-        m_workerSettings = nullptr;
-    });
 
     // O worker processa uma operação por vez na thread dedicada.
     connect(this, &RecentesManager::requestEnqueue, m_worker,
@@ -61,6 +59,13 @@ RecentesManager::RecentesManager(QSettings *settings, QObject *parent)
 
 RecentesManager::~RecentesManager()
 {
+    // Aguardar o worker ficar ocioso (fila esvaziada) antes de encerrar a
+    // thread, para não perder uma gravação pendente no fechamento da janela.
+    QEventLoop idleLoop;
+    connect(m_worker, &RecentesWorker::idle, &idleLoop, &QEventLoop::quit, Qt::QueuedConnection);
+    QTimer::singleShot(5000, &idleLoop, &QEventLoop::quit);
+    idleLoop.exec();
+
     m_workerThread->quit();
     m_workerThread->wait();
     if (m_ownedSettings)

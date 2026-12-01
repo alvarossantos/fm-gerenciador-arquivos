@@ -27,6 +27,7 @@ private slots:
     void availableRecalculatedWhenFileReturns();
     void lockContentionDoesNotBlockUI();
     void writeFailureKeepsListIntactThenRetries();
+    void shutdownWithPendingWritePersists();
 };
 
 void RecentesManagerTest::addAndClearQueueLeavesEmptyList()
@@ -227,6 +228,34 @@ void RecentesManagerTest::writeFailureKeepsListIntactThenRetries()
     QCOMPARE(reopened.count(), 2);
     QCOMPARE(reopened.items().first().path, QStringLiteral("/tmp/fm-manager-retry"));
     QCOMPARE(reopened.items().at(1).path, QStringLiteral("/tmp/fm-manager-preenchido"));
+}
+
+void RecentesManagerTest::shutdownWithPendingWritePersists()
+{
+    QTemporaryDir config;
+    QVERIFY(config.isValid());
+    const QString settingsFile = config.path() + QStringLiteral("/fm.conf");
+    {
+        QSettings s(settingsFile, QSettings::NativeFormat);
+        s.remove(QStringLiteral("recentes/entries"));
+        RecentesManager manager(&s);
+
+        QSignalSpy finishedSpy(&manager, &RecentesManager::finished);
+
+        // Enfileirar um registro.
+        manager.add(QStringLiteral("/tmp/fm-manager-shutdown"));
+        QVERIFY(finishedSpy.wait(5000));
+        QCOMPARE(manager.count(), 1);
+
+        // Destruir o manager: o destrutor aguarda o worker esvaziar a fila
+        // antes de encerrar a thread, preservando a gravação pendente.
+    }
+
+    // Reabrir a configuração: o registro deve estar persistido.
+    QSettings s(settingsFile, QSettings::NativeFormat);
+    RecentesManager reopened(&s);
+    QCOMPARE(reopened.count(), 1);
+    QCOMPARE(reopened.items().first().path, QStringLiteral("/tmp/fm-manager-shutdown"));
 }
 
 int main(int argc, char *argv[])

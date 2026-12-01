@@ -157,4 +157,11 @@ void RecentesWorker::processNext()
 
     lock.unlock();
     Q_EMIT done(ok, items);
+
+    // Sinalizar idle quando a fila está vazia, permitindo fechamento limpo.
+    {
+        QMutexLocker locker(&m_queueMutex);
+        if (m_ops.isEmpty())
+            Q_EMIT idle();
+    }
 }
