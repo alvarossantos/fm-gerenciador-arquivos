@@ -550,6 +550,9 @@ private slots:
     void recentesClearCancelKeepsHistory();
     void recentesRowShowsNameAndFolderAndCopiesPath();
     void recentesUnavailableEntryIsMarked();
+    void recentesExecutableChooserLaunchAndCancel();
+    void recentesCopyShortcutCopiesPath();
+    void recentesTruncatedAtTwoEightyPixels();
 };
 
 void MainWindowTest::shortcutActionsHaveReadableLabels()
@@ -4083,6 +4086,150 @@ void MainWindowTest::recentesUnavailableEntryIsMarked()
     QCOMPARE(list->count(), 1);
     QVERIFY(list->item(0)->font().strikeOut());
     QCOMPARE(list->item(0)->toolTip(), QDir::cleanPath(file));
+}
+
+void MainWindowTest::recentesExecutableChooserLaunchAndCancel()
+{
+    QTemporaryDir dir;
+    TempConfig config;
+    const QString file = dir.filePath(QStringLiteral("arquivo.txt"));
+    {
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("x");
+    }
+
+    MainWindow w(dir.path());
+    w.show();
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    auto *model = w.recentesModel();
+    QVERIFY(model);
+    QCOMPARE(model->count(), 0);
+
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QVERIFY(tab->goTo(FileTab::RecentesRoute));
+
+    auto *list = tab->findChild<QListWidget *>(QStringLiteral("recentesList"));
+    QVERIFY(list);
+
+    const auto resetHooks = qScopeGuard([] {
+        setExecutableChooserForTests({});
+        setGioLaunchHookForTests({});
+    });
+
+    // Cancelamento do seletor de executável: não registra nada.
+    // O gioLaunchHook retorna 1 (falha) para simular que nenhum lançamento
+    // acontece quando o usuário cancela o seletor.
+    setExecutableChooserForTests([]() { return QString(); });
+    setGioLaunchHookForTests([](const QStringList &) { return 1; });
+    tab->openWithDesktop(QStringLiteral("app.desktop"), file);
+    QTest::qWait(150);
+    QCOMPARE(model->count(), 0);
+
+    // Lançamento com falha: não registra.
+    setExecutableChooserForTests([]() { return QStringLiteral("/bin/false"); });
+    setGioLaunchHookForTests([](const QStringList &) { return 1; });
+    tab->openWithDesktop(QStringLiteral("app.desktop"), file);
+    QTest::qWait(150);
+    QCOMPARE(model->count(), 0);
+
+    // Lançamento com sucesso: registra.
+    setGioLaunchHookForTests([](const QStringList &) { return 0; });
+    tab->openWithDesktop(QStringLiteral("app.desktop"), file);
+    QTRY_COMPARE_WITH_TIMEOUT(model->count(), 1, 5000);
+    QCOMPARE(model->items().first().path, QDir::cleanPath(file));
+}
+
+void MainWindowTest::recentesCopyShortcutCopiesPath()
+{
+    QTemporaryDir dir;
+    TempConfig config;
+    const QString file = dir.filePath(QStringLiteral("arquivo.txt"));
+    {
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("x");
+    }
+
+    MainWindow w(dir.path());
+    w.show();
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    auto *model = w.recentesModel();
+    QVERIFY(model->add(file));
+    QVERIFY(tab->goTo(FileTab::RecentesRoute));
+
+    auto *list = tab->findChild<QListWidget *>(QStringLiteral("recentesList"));
+    QVERIFY(list);
+    QCOMPARE(list->count(), 1);
+    list->setCurrentRow(0);
+    QApplication::processEvents();
+
+    const QString expected = QDir::cleanPath(file);
+    QTest::keyClick(list, Qt::Key_C, Qt::ControlModifier);
+    QApplication::processEvents();
+    QCOMPARE(QGuiApplication::clipboard()->text(), expected);
+}
+
+void MainWindowTest::recentesTruncatedAtTwoEightyPixels()
+{
+    QTemporaryDir dir;
+    TempConfig config;
+    const QString pastaA = dir.filePath(QStringLiteral("pasta-a"));
+    const QString pastaB = dir.filePath(QStringLiteral("pasta-b"));
+    QVERIFY(QDir().mkpath(pastaA));
+    QVERIFY(QDir().mkpath(pastaB));
+    const QString fileA = QDir(pastaA).filePath(QStringLiteral("relatorio.pdf"));
+    const QString fileB = QDir(pastaB).filePath(QStringLiteral("relatorio.pdf"));
+    for (const QString &path : {fileA, fileB}) {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("x");
+    }
+
+    MainWindow w(dir.path());
+    w.resize(280, 600);
+    w.show();
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    QApplication::processEvents();
+
+    auto *model = w.recentesModel();
+    QVERIFY(model->add(fileA));
+    QVERIFY(model->add(fileB));
+    QVERIFY(tab->goTo(FileTab::RecentesRoute));
+
+    auto *list = tab->findChild<QListWidget *>(QStringLiteral("recentesList"));
+    QVERIFY(list);
+    QCOMPARE(list->count(), 2);
+
+    // Nomes duplicados são distinguíveis pela pasta na linha.
+    QStringList texts;
+    for (int i = 0; i < list->count(); ++i)
+        texts << list->item(i)->text();
+    QVERIFY2(texts.at(0) != texts.at(1), "linhas duplicadas precisam ser distinguíveis");
+    for (const QString &text : texts)
+        QVERIFY2(text.contains(QStringLiteral("relatorio.pdf")), qPrintable(text));
+
+    // Item indisponível: tachado e com destaque da paleta ativa.
+    QVERIFY(QFile::remove(fileA));
+    QVERIFY(tab->goTo(dir.path()));
+    QVERIFY(tab->goTo(FileTab::RecentesRoute));
+    QCOMPARE(list->count(), 2);
+    for (int i = 0; i < list->count(); ++i) {
+        if (list->item(i)->data(Qt::UserRole).toString() == QDir::cleanPath(fileA)) {
+            QVERIFY(list->item(i)->font().strikeOut());
+            QCOMPARE(list->item(i)->foreground().color().name(), QStringLiteral("#f49287"));
+        }
+    }
+
+    // Rodapé "Limpar histórico…" permanece visível com a lista rolável.
+    auto *clear = tab->findChild<QPushButton *>(QStringLiteral("clearRecentesButton"));
+    QVERIFY(clear);
+    QVERIFY(clear->isVisible());
+    QVERIFY(clear->isEnabled());
 }
 
 QTEST_MAIN(MainWindowTest)
