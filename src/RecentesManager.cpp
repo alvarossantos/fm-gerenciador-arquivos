@@ -59,12 +59,20 @@ RecentesManager::RecentesManager(QSettings *settings, QObject *parent)
 
 RecentesManager::~RecentesManager()
 {
-    // Aguardar o worker ficar ocioso (fila esvaziada) antes de encerrar a
-    // thread, para não perder uma gravação pendente no fechamento da janela.
-    QEventLoop idleLoop;
-    connect(m_worker, &RecentesWorker::idle, &idleLoop, &QEventLoop::quit, Qt::QueuedConnection);
-    QTimer::singleShot(5000, &idleLoop, &QEventLoop::quit);
-    idleLoop.exec();
+    // Drenar a fila antes de encerrar a thread: uma gravação pendente não
+    // pode se perder no fechamento da janela. A checagem roda na thread do
+    // worker depois de todos os eventos já enfileirados, então reflete o
+    // estado real da fila.
+    bool pending = false;
+    QMetaObject::invokeMethod(m_worker, [this, &pending] {
+        pending = m_worker->hasPendingWork();
+    }, Qt::BlockingQueuedConnection);
+    if (pending) {
+        QEventLoop idleLoop;
+        connect(m_worker, &RecentesWorker::idle, &idleLoop, &QEventLoop::quit, Qt::QueuedConnection);
+        QTimer::singleShot(5000, &idleLoop, &QEventLoop::quit);
+        idleLoop.exec();
+    }
 
     m_workerThread->quit();
     m_workerThread->wait();

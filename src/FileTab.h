@@ -14,6 +14,7 @@
 
 class FavoritesModel;
 class RecentesModel;
+class RecentesManager;
 class QAbstractItemView;
 class QAction;
 class QEvent;
@@ -84,6 +85,7 @@ public:
 
     void setFavorites(FavoritesModel *model);
     void setRecentesModel(RecentesModel *model);
+    void setRecentesManager(RecentesManager *manager);
     RecentesModel *recentesModel() const { return m_recentes; }
     void applyUiPreferences(const UiPreferences &prefs);
     void setOperationsEnabled(bool enabled) { m_operationsEnabled = enabled; }
@@ -94,7 +96,8 @@ public:
     QString currentPath() const { return m_path; }
     bool isHome() const { return m_path == HomeRoute; }
     bool isRecentes() const { return m_path == RecentesRoute; }
-    QString currentDirectory() const { return isHome() ? m_realPath : m_path; }
+    bool isVirtualRoute() const { return isHome() || isRecentes(); }
+    QString currentDirectory() const { return isVirtualRoute() ? m_realPath : m_path; }
     bool canGoBack() const { return m_histIdx > 0; }
     bool canGoForward() const { return m_histIdx < m_history.size() - 1; }
 
@@ -139,7 +142,6 @@ private slots:
     void rebuildPlaces();
     void rebuildHome();
     void rebuildRecentes();
-    void showRecentesPage();
     void toggleFavoritesSection();
     void showPlacesContextMenu(const QPoint &pos, QListWidgetItem *target = nullptr);
     void applyFavoriteOrder();
@@ -240,6 +242,7 @@ private:
     bool m_previewWanted = false;
     FavoritesModel *m_favorites = nullptr;
     RecentesModel *m_recentes = nullptr;
+    RecentesManager *m_recentesManager = nullptr;
     bool m_favoritesCollapsed = false;
     bool m_rebuilding = false;
 };

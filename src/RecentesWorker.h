@@ -15,6 +15,7 @@ public:
 
     void setSettings(QSettings *settings);
     void enqueue(const RecentOp &op);
+    bool hasPendingWork();
 
 public slots:
     void processNext();

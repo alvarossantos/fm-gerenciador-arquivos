@@ -40,6 +40,12 @@ void RecentesWorker::enqueue(const RecentOp &op)
         QTimer::singleShot(0, this, &RecentesWorker::processNext);
 }
 
+bool RecentesWorker::hasPendingWork()
+{
+    QMutexLocker locker(&m_queueMutex);
+    return !m_ops.isEmpty();
+}
+
 QVector<RecentOp> RecentesWorker::takeAll()
 {
     QMutexLocker locker(&m_queueMutex);
