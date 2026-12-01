@@ -20,8 +20,13 @@ constexpr char kOpenedAtKey[] = "openedAt";
 constexpr int kMaxEntries = 100;
 }
 
-RecentesWorker::RecentesWorker(QSettings *settings, QObject *parent)
-    : QObject(parent), m_settings(settings) {}
+RecentesWorker::RecentesWorker(QObject *parent)
+    : QObject(parent) {}
+
+void RecentesWorker::setSettings(QSettings *settings)
+{
+    m_settings = settings;
+}
 
 void RecentesWorker::enqueue(const RecentOp &op)
 {
@@ -55,7 +60,7 @@ void RecentesWorker::processNext()
     QDir().mkpath(QFileInfo(lock.fileName()).absolutePath());
     lock.setStaleLockTime(std::chrono::milliseconds(30000));
     if (!lock.tryLock(std::chrono::milliseconds(5000))) {
-        Q_EMIT done(false);
+        Q_EMIT done(false, {});
         return;
     }
 
@@ -150,5 +155,5 @@ void RecentesWorker::processNext()
     }
 
     lock.unlock();
-    Q_EMIT done(ok);
+    Q_EMIT done(ok, items);
 }

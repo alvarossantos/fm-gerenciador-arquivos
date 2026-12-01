@@ -11,20 +11,21 @@
 class RecentesWorker : public QObject {
     Q_OBJECT
 public:
-    explicit RecentesWorker(QSettings *settings, QObject *parent = nullptr);
+    explicit RecentesWorker(QObject *parent = nullptr);
 
+    void setSettings(QSettings *settings);
     void enqueue(const RecentOp &op);
 
 public slots:
     void processNext();
 
 signals:
-    void done(bool ok);
+    void done(bool ok, QVector<RecentEntry> items);
     void idle();
 
 private:
     QVector<RecentOp> takeAll();
-    QSettings *m_settings;
+    QSettings *m_settings = nullptr;
     QMutex m_queueMutex;
     QVector<RecentOp> m_ops;
 };

@@ -35,11 +35,12 @@ signals:
     void requestEnqueue(const RecentOp &op);
 
 private:
-    void enqueueRequested(const RecentOp &op);
+    void onWorkerDone(bool ok, QVector<RecentEntry> items);
 
     RecentesModel *m_model = nullptr;
     QSettings *m_settings = nullptr;
     QSettings *m_ownedSettings = nullptr;
+    QSettings *m_workerSettings = nullptr;
     QThread *m_workerThread = nullptr;
     RecentesWorker *m_worker = nullptr;
 };
