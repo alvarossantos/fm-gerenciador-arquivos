@@ -10,7 +10,7 @@ class QSettings;
 struct RecentEntry {
     QString path;
     QString folder;   // parte do caminho que diferencia quando nomes se repetem
-    QDateTime openedAt;
+    qint64 openedAt;  // epoch milliseconds, 0 = desconhecido
     bool operator==(const RecentEntry &other) const { return path == other.path; }
     bool operator!=(const RecentEntry &other) const { return !(*this == other); }
 };
@@ -30,13 +30,18 @@ public:
     bool remove(int index);
     void clear();
 
+    // Atualizar modelo diretamente (usado pelo manager após processar operações)
+    void setItems(const QVector<RecentEntry> &items);
+
+    // Recarrega o estado persistido no modelo visível (chamado pelo manager após gravação confirmada).
+    void load();
+
 signals:
     void changed();
 
 private:
     using Items = QVector<RecentEntry>;
 
-    void load();
     QString lockFilePath() const;
     bool lockForWrite(QLockFile &lock) const;
     Items persisted() const;

@@ -22,6 +22,8 @@ add_executable(fm
   src/OperationsManager.cpp
   src/OperationsPanel.cpp
   src/FavoritesModel.cpp
+  src/RecentesModel.cpp
+  src/RecentesManager.cpp
 )
 target_link_libraries(fm PRIVATE Qt6::Widgets)
 target_compile_options(fm PRIVATE -Wall -Wextra)
@@ -47,6 +49,12 @@ if(BUILD_TESTING)
   target_link_libraries(recentes_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME recentes_test COMMAND recentes_test)
   set_tests_properties(recentes_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+  add_executable(recentes_manager_test tests/recentes_manager_test.cpp src/RecentesManager.cpp src/RecentesModel.cpp)
+  target_include_directories(recentes_manager_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(recentes_manager_test PRIVATE Qt6::Widgets Qt6::Test)
+  add_test(NAME recentes_manager_test COMMAND recentes_manager_test)
+  set_tests_properties(recentes_manager_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
   add_executable(theme_manager_test tests/theme_manager_test.cpp src/ThemeManager.cpp)
   target_include_directories(theme_manager_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

@@ -40,7 +40,6 @@ int RecentesModel::count() const
 
 bool RecentesModel::isAvailable(int index) const
 {
-    // Disponibilidade é calculada, não persistida: reavalia sempre.
     return index >= 0 && index < m_items.size() && QFileInfo(m_items.at(index).path).exists();
 }
 
@@ -58,17 +57,14 @@ bool RecentesModel::add(const QString &path)
 
     const int at = indexOfPath(current, clean);
     if (at >= 0) {
-        // Reabrir: move a entrada existente para o topo e atualiza o timestamp.
         RecentEntry entry = current.takeAt(at);
-        entry.openedAt = QDateTime::currentDateTimeUtc();
+        entry.openedAt = QDateTime::currentMSecsSinceEpoch();
         entry.folder = folderOf(clean);
         current.prepend(entry);
     } else {
-        // Nova entrada no topo.
-        current.prepend({ clean, folderOf(clean), QDateTime::currentDateTimeUtc() });
+        current.prepend({ clean, folderOf(clean), QDateTime::currentMSecsSinceEpoch() });
     }
 
-    // Limite de 100 entradas: remove as mais antigas.
     while (current.size() > kMaxEntries)
         current.removeLast();
 
@@ -126,6 +122,12 @@ void RecentesModel::clear()
     emit changed();
 }
 
+void RecentesModel::setItems(const QVector<RecentEntry> &items)
+{
+    m_items = items;
+    emit changed();
+}
+
 void RecentesModel::load()
 {
     m_items = persisted();
@@ -167,14 +169,10 @@ RecentesModel::Items RecentesModel::persisted() const
         if (clean == QStringLiteral("/") || indexOfPath(items, clean) >= 0)
             continue;
         const QString folder = object.value(QLatin1String(kFolderKey)).toString();
-        const QString openedAtStr = object.value(QLatin1String(kOpenedAtKey)).toString();
-        QDateTime openedAt = QDateTime::fromString(openedAtStr, Qt::ISODateWithMs);
-        if (!openedAt.isValid())
-            openedAt = QDateTime::currentDateTimeUtc();
+        qint64 openedAt = object.value(QLatin1String(kOpenedAtKey)).toVariant().toLongLong();
         items.append({ clean, folder.isEmpty() ? folderOf(clean) : folder, openedAt });
     }
 
-    // Ordenar: mais recente primeiro.
     std::sort(items.begin(), items.end(),
               [](const RecentEntry &a, const RecentEntry &b) {
                   return a.openedAt > b.openedAt;
@@ -189,7 +187,7 @@ bool RecentesModel::save(const Items &items)
         QJsonObject object;
         object.insert(QLatin1String(kPathKey), entry.path);
         object.insert(QLatin1String(kFolderKey), entry.folder);
-        object.insert(QLatin1String(kOpenedAtKey), entry.openedAt.toString(Qt::ISODateWithMs));
+        object.insert(QLatin1String(kOpenedAtKey), entry.openedAt);
         array.append(object);
     }
 
