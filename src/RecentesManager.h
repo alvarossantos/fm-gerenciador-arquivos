@@ -1,8 +1,8 @@
 #pragma once
 #include <QObject>
-#include <QString>
-#include <QVector>
 #include <QSettings>
+#include <QVector>
+#include <QThread>
 
 #include "RecentesModel.h"
 
@@ -11,6 +11,9 @@ struct RecentOp {
     Kind kind = Kind::Add;
     QString path;
 };
+
+class QSettings;
+class RecentesWorker;
 
 class RecentesManager : public QObject {
     Q_OBJECT
@@ -29,12 +32,14 @@ public:
 signals:
     void changed();
     void finished(bool ok);
+    void requestEnqueue(const RecentOp &op);
 
 private:
+    void enqueueRequested(const RecentOp &op);
+
     RecentesModel *m_model = nullptr;
     QSettings *m_settings = nullptr;
     QSettings *m_ownedSettings = nullptr;
-
-    void enqueue(const RecentOp &op);
-    void processOp(const RecentOp &op);
+    QThread *m_workerThread = nullptr;
+    RecentesWorker *m_worker = nullptr;
 };

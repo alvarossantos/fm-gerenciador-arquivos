@@ -1,15 +1,5 @@
 #include "RecentesManager.h"
-#include "RecentesModel.h"
-
-#include <QDateTime>
-#include <QDir>
-#include <QFileInfo>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QSettings>
-
-#include <algorithm>
+#include "RecentesWorker.h"
 
 RecentesManager::RecentesManager(QSettings *settings, QObject *parent)
     : QObject(parent), m_settings(settings)
@@ -20,13 +10,22 @@ RecentesManager::RecentesManager(QSettings *settings, QObject *parent)
         m_settings = m_ownedSettings;
 
     m_model = new RecentesModel(m_settings, this);
+
+    m_worker = new RecentesWorker(m_settings, this);
+
+    // Quando o worker termina, atualiza o modelo visível na thread da interface.
+    connect(m_worker, &RecentesWorker::done, this, [this](bool ok) {
+        Q_EMIT finished(ok);
+        if (ok) {
+            m_model->load();
+            Q_EMIT changed();
+        }
+    });
 }
 
 RecentesManager::~RecentesManager()
 {
-    delete m_model;
-    if (m_ownedSettings)
-        delete m_ownedSettings;
+    delete m_worker;
 }
 
 RecentesModel *RecentesManager::model() const
@@ -49,55 +48,12 @@ bool RecentesManager::isAvailable(int index) const
     return m_model->isAvailable(index);
 }
 
-void RecentesManager::enqueue(const RecentOp &op)
-{
-    processOp(op);
-}
-
 void RecentesManager::add(const QString &path)
 {
-    enqueue({RecentOp::Kind::Add, path});
+    m_worker->enqueue(RecentOp{RecentOp::Kind::Add, path});
 }
 
 void RecentesManager::clear()
 {
-    enqueue({RecentOp::Kind::Clear, {}});
-}
-
-void RecentesManager::processOp(const RecentOp &op)
-{
-    QVector<RecentEntry> items = m_model->items();
-
-    if (op.kind == RecentOp::Kind::Add) {
-        const QString clean = QDir::cleanPath(op.path);
-        if (clean.isEmpty() || clean == QLatin1String("/"))
-            return;
-        RecentEntry entry{clean,
-                          QFileInfo(clean).dir().dirName().isEmpty() ? clean : QFileInfo(clean).dir().dirName(),
-                          QDateTime::currentMSecsSinceEpoch()};
-        items.append(entry);
-    } else {
-        items.clear();
-    }
-
-    m_model->setItems(items);
-
-    // Persistir no QSettings.
-    QJsonArray array;
-    for (const RecentEntry &entry : items) {
-        QJsonObject object;
-        object.insert(QLatin1String("path"), entry.path);
-        object.insert(QLatin1String("folder"), entry.folder);
-        object.insert(QLatin1String("openedAt"), entry.openedAt);
-        array.append(object);
-    }
-
-    const QString payload =
-        QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact));
-    QSettings writer(m_settings->fileName(), m_settings->format());
-    writer.setValue(QLatin1String("recentes/entries"), payload);
-    writer.sync();
-
-    Q_EMIT changed();
-    Q_EMIT finished(true);
+    m_worker->enqueue(RecentOp{RecentOp::Kind::Clear, {}});
 }
