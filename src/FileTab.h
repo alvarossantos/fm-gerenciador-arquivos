@@ -13,6 +13,7 @@
 #include "UiPreferences.h"
 
 class FavoritesModel;
+class RecentesModel;
 class QAbstractItemView;
 class QAction;
 class QEvent;
@@ -26,6 +27,7 @@ class QPoint;
 class QMenu;
 class QProcess;
 class QProgressDialog;
+class QPushButton;
 class QShortcut;
 class QStackedWidget;
 class QTreeView;
@@ -76,6 +78,7 @@ public:
     static inline const QString HomeRoute = QStringLiteral("fm://inicio");
 
     void setFavorites(FavoritesModel *model);
+    void setRecentesModel(RecentesModel *model);
     void applyUiPreferences(const UiPreferences &prefs);
     void setOperationsEnabled(bool enabled) { m_operationsEnabled = enabled; }
     QString menuLabel(const QString &label, const QString &shortcut = QString()) const;
@@ -125,6 +128,8 @@ protected:
 private slots:
     void rebuildPlaces();
     void rebuildHome();
+    void rebuildRecentes();
+    void showRecentesPage();
     void toggleFavoritesSection();
     void showPlacesContextMenu(const QPoint &pos, QListWidgetItem *target = nullptr);
     void applyFavoriteOrder();
@@ -178,6 +183,9 @@ private:
     QStackedWidget *m_stack;
     QWidget *m_homePage = nullptr;
     QListWidget *m_homeLocations = nullptr;
+    QWidget *m_recentesPage = nullptr;
+    QListWidget *m_recentesList = nullptr;
+    QPushButton *m_clearRecentesButton = nullptr;
     QListWidget *m_places;
     QWidget *m_previewPanel;
     QLabel *m_previewImage;
@@ -215,6 +223,7 @@ private:
     UiPreferences m_ui;
     bool m_previewWanted = false;
     FavoritesModel *m_favorites = nullptr;
+    RecentesModel *m_recentes = nullptr;
     bool m_favoritesCollapsed = false;
     bool m_rebuilding = false;
 };

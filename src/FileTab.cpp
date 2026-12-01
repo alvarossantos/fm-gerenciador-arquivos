@@ -1,5 +1,6 @@
 #include "FileTab.h"
 #include "FavoritesModel.h"
+#include "RecentesModel.h"
 #include "PropertiesDialog.h"
 #include "ThumbnailProxy.h"
 
@@ -23,6 +24,7 @@
 #include <QLabel>
 #include <QListView>
 #include <QListWidget>
+#include <QPushButton>
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
@@ -32,6 +34,8 @@
 #include <QPainter>
 #include <QPair>
 #include <QPalette>
+#include <QFont>
+#include <QColor>
 #include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -725,6 +729,41 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     homeLayout->addWidget(m_homeLocations);
     m_stack->addWidget(m_homePage);
 
+    // ----- página Recentes -----
+    m_recentesPage = new QWidget;
+    m_recentesPage->setObjectName(QStringLiteral("recentesPage"));
+    auto *recentesLayout = new QVBoxLayout(m_recentesPage);
+    recentesLayout->setContentsMargins(6, 6, 6, 6);
+    recentesLayout->setSpacing(6);
+
+    auto *recentesLabel = new QLabel(tr("Recentes"), m_recentesPage);
+    recentesLabel->setStyleSheet(QLatin1String("font-weight: 600; font-size: 1.1em;"));
+    recentesLayout->addWidget(recentesLabel);
+
+    m_recentesList = new QListWidget(m_recentesPage);
+    m_recentesList->setObjectName(QStringLiteral("recentesList"));
+    recentesLayout->addWidget(m_recentesList, 1);
+
+    m_clearRecentesButton = new QPushButton(tr("Limpar histórico…"), m_recentesPage);
+    m_clearRecentesButton->setObjectName(QStringLiteral("clearRecentesButton"));
+    recentesLayout->addWidget(m_clearRecentesButton, 0, Qt::AlignRight);
+
+    m_stack->addWidget(m_recentesPage);
+
+    connect(m_clearRecentesButton, &QPushButton::clicked, this, [this]() {
+        if (m_recentes)
+            m_recentes->clear();
+    });
+    connect(m_recentesList, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
+        const QString path = it->data(Qt::UserRole).toString();
+        if (!path.isEmpty())
+            goTo(path);
+    });
+    connect(m_recentes, &RecentesModel::changed, this, [this]() {
+        if (m_stack->currentWidget() == m_recentesPage)
+            rebuildRecentes();
+    });
+
     rebuildHome();
 
     // ----- painel de lugares -----
@@ -778,6 +817,10 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
                                        entry.label, m_places);
         it->setData(Qt::UserRole, entry.path);
     }
+    auto *recentesItem = new QListWidgetItem(QIcon::fromTheme("document-open-recent"),
+                                             tr("Recentes"), m_places);
+    recentesItem->setData(Qt::UserRole, QStringLiteral("fm://recentes"));
+    recentesItem->setData(PlaceSectionRole, QStringLiteral("recentes"));
     auto *root = new QListWidgetItem(QIcon::fromTheme("drive-harddisk"), tr("Raiz (/)"), m_places);
     root->setData(Qt::UserRole, QStringLiteral("/"));
     connect(m_places, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
@@ -793,6 +836,10 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
         }
         if (it->data(Qt::UserRole).toString() == HomeRoute) {
             goTo(HomeRoute);
+            return;
+        }
+        if (it->data(PlaceSectionRole).toString() == QStringLiteral("recentes")) {
+            showRecentesPage();
             return;
         }
         if (it->data(FavoriteIndexRole).isValid()) {
@@ -1127,6 +1174,18 @@ void FileTab::setFavorites(FavoritesModel *model)
     rebuildHome();
 }
 
+void FileTab::setRecentesModel(RecentesModel *model)
+{
+    if (m_recentes == model)
+        return;
+    if (m_recentes)
+        disconnect(m_recentes, &RecentesModel::changed, this, &FileTab::rebuildPlaces);
+    m_recentes = model;
+    if (m_recentes)
+        connect(m_recentes, &RecentesModel::changed, this, &FileTab::rebuildPlaces);
+    rebuildPlaces();
+}
+
 void FileTab::toggleFavoritesSection()
 {
     m_favoritesCollapsed = !m_favoritesCollapsed;
@@ -1291,6 +1350,42 @@ void FileTab::rebuildHome()
         it->setData(Qt::UserRole, clean);
         it->setFlags(it->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled));
     }
+}
+
+void FileTab::rebuildRecentes()
+{
+    if (!m_recentesList || !m_recentes)
+        return;
+
+    const QSignalBlocker blocker(m_recentesList);
+    m_recentesList->clear();
+
+    for (const RecentEntry &entry : m_recentes->items()) {
+        bool available = m_recentes->isAvailable(m_recentesList->count());
+        auto *it = new QListWidgetItem(QIcon::fromTheme("document-open-recent"),
+                                       QFileInfo(entry.path).fileName(), m_recentesList);
+        it->setData(Qt::UserRole, entry.path);
+        it->setToolTip(entry.path);
+        if (!available) {
+            it->setData(Qt::UserRole + 10, true); // indisponível
+            QFont font = it->font();
+            font.setStrikeOut(true);
+            it->setFont(font);
+            it->setForeground(QIcon::fromTheme("edit-delete").pixmap(16, 16).isNull()
+                                    ? QColor("#f49287")
+                                    : QColor("#f49287"));
+        }
+    }
+
+    m_clearRecentesButton->setEnabled(m_recentes->count() > 0);
+}
+
+void FileTab::showRecentesPage()
+{
+    if (!m_recentes)
+        return;
+    rebuildRecentes();
+    m_stack->setCurrentWidget(m_recentesPage);
 }
 
 void FileTab::addFavoriteViaDialog()
