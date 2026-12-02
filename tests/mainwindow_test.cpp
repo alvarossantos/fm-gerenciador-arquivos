@@ -37,6 +37,7 @@
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QScrollBar>
 #include <QStackedWidget>
 #include <QStatusBar>
 #include <QTabBar>
@@ -4284,17 +4285,28 @@ void MainWindowTest::recentesTruncatedAtTwoEightyPixels()
     QVERIFY(unavailableColor.isValid());
 
     // Troca a paleta com a página aberta e confirma que a cor acompanha a mudança
-    // sem navegar ou recarregar: o eventFilter reconstrói a lista no PaletteChange.
+    // sem navegar ou recarregar: o eventFilter atualiza só a cor dos indisponíveis,
+    // preservando seleção e posição de rolagem.
+    list->setCurrentRow(1); // seleciona o segundo item (fileB, disponível)
+    const QString selectedBefore = list->currentItem()->data(Qt::UserRole).toString();
+    const int scrollBefore = list->verticalScrollBar()->value();
+
     QPalette newPalette = list->palette();
     const QColor newDisabledColor = QColor("#123456");
     newPalette.setColor(QPalette::Disabled, QPalette::Text, newDisabledColor);
     list->setPalette(newPalette);
     QApplication::processEvents(); // entrega o PaletteChange ao eventFilter
+
+    // A cor do item indisponível deve acompanhar a nova paleta
     for (int i = 0; i < list->count(); ++i) {
         if (list->item(i)->data(Qt::UserRole).toString() == QDir::cleanPath(fileA)) {
             QCOMPARE(list->item(i)->foreground().color(), newDisabledColor);
         }
     }
+
+    // A seleção e a posição de rolagem devem ser preservadas
+    QCOMPARE(list->currentItem()->data(Qt::UserRole).toString(), selectedBefore);
+    QCOMPARE(list->verticalScrollBar()->value(), scrollBefore);
 
     // Rodapé "Limpar histórico…" permanece visível com a lista efetivamente rolando.
     auto *clear = tab->findChild<QPushButton *>(QStringLiteral("clearRecentesButton"));

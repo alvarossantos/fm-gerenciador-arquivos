@@ -1887,10 +1887,14 @@ void FileTab::appendFavoriteActions(QMenu *menu, QListWidgetItem *item)
 bool FileTab::eventFilter(QObject *obj, QEvent *event)
 {
     if (obj == m_recentesList && event->type() == QEvent::PaletteChange) {
-        // A cor dos itens indisponíveis é derivada da paleta ativa; ao trocar
-        // a paleta com a página aberta, reconstruir para refletir a nova cor
-        // sem exigir navegação ou recarregamento.
-        rebuildRecentes();
+        // Atualiza só a cor dos itens indisponíveis, preservando seleção e
+        // posição de rolagem (não reconstrói a lista).
+        const QColor disabledColor = m_recentesList->palette().color(QPalette::Disabled, QPalette::Text);
+        for (int i = 0; i < m_recentesList->count(); ++i) {
+            QListWidgetItem *it = m_recentesList->item(i);
+            if (it->font().strikeOut())
+                it->setForeground(disabledColor);
+        }
         return false;
     }
     if (obj == m_homeLocations && event->type() == QEvent::KeyPress) {
