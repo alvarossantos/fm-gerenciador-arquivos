@@ -1,4 +1,4 @@
-# fm — gerenciador de arquivos (C++/Qt6)
+# Prisma — Gerenciador de arquivos
 
 ## Dependências (Arch/CachyOS)
     sudo pacman -S qt6-base cmake libarchive      # libarchive fornece o bsdtar
