@@ -53,6 +53,34 @@ QColor pick(const QHash<QString, QColor> &m, std::initializer_list<const char *>
 
 } // namespace
 
+QVector<PrismaPaletteInfo> ThemeManager::prismaCatalog()
+{
+    static const QVector<PrismaPaletteInfo> catalog = {
+        {QStringLiteral("iris-captured"), QStringLiteral("iRiS (captura)"), QStringLiteral(":/theme/iris-captured.json")},
+        {QStringLiteral("iris-trocada"), QStringLiteral("iRiS (trocada)"), QStringLiteral(":/theme/iris-trocada.json")},
+        {QStringLiteral("angel"), QStringLiteral("Angel"), QStringLiteral(":/theme/angel.json")},
+        {QStringLiteral("catppuccin-mocha"), QStringLiteral("Catppuccin Mocha"), QStringLiteral(":/theme/catppuccin-mocha.json")},
+        {QStringLiteral("catppuccin-latte"), QStringLiteral("Catppuccin Latte"), QStringLiteral(":/theme/catppuccin-latte.json")},
+        {QStringLiteral("nord"), QStringLiteral("Nord"), QStringLiteral(":/theme/nord.json")},
+        {QStringLiteral("tokyo-night"), QStringLiteral("Tokyo Night"), QStringLiteral(":/theme/tokyo-night.json")},
+        {QStringLiteral("gruvbox"), QStringLiteral("Gruvbox"), QStringLiteral(":/theme/gruvbox.json")},
+    };
+    return catalog;
+}
+
+void ThemeManager::setPrismaPalette(const QString &path)
+{
+    m_mode = Mode::Prisma;
+    m_path = path;
+    // Paleta estática: sem watcher, sem debounce.
+    if (!m_watcher.files().isEmpty())
+        m_watcher.removePaths(m_watcher.files());
+    if (!m_watcher.directories().isEmpty())
+        m_watcher.removePaths(m_watcher.directories());
+    m_debounce.stop();
+    reload();
+}
+
 ThemeManager::ThemeManager(QObject *parent)
     : QObject(parent), m_basePalette(qApp->palette()), m_nativePalette(qApp->palette())
 {
@@ -147,7 +175,8 @@ void ThemeManager::rewatch()
 
 void ThemeManager::reload()
 {
-    rewatch();
+    if (m_mode == Mode::Shell)
+        rewatch();
 
     QFile f(m_path);
     if (!f.open(QIODevice::ReadOnly)) {

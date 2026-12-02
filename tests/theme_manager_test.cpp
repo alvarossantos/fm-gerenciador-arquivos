@@ -26,6 +26,8 @@ private slots:
     void systemModeRestoresNativePaletteAndClearsStyleSheet();
     void systemModeIgnoresShellFileChanges();
     void switchingBackToSystemStopsWatcher();
+    void prismaCatalogListsExpectedIds();
+    void prismaPaletteFromResourceApplies();
     void validJsonAppliesPalette();
     void invalidJsonKeepsLastPalette();
     void invalidReloadDoesNotEmitDefault();
@@ -164,6 +166,32 @@ void ThemeManagerTest::switchingBackToSystemStopsWatcher()
     writeAtomic(path, QStringLiteral("{\"surface\":\"#00BB00\",\"primary\":\"#00AA00\"}"));
     QTest::qWait(300);
     QVERIFY(qApp->palette().color(QPalette::Window) != QColor(QStringLiteral("#00BB00")));
+}
+
+void ThemeManagerTest::prismaCatalogListsExpectedIds()
+{
+    const auto catalog = ThemeManager::prismaCatalog();
+    QStringList ids;
+    for (const auto &info : catalog)
+        ids << info.id;
+    const QStringList expected = {QStringLiteral("iris-captured"), QStringLiteral("iris-trocada"),
+                                  QStringLiteral("angel"), QStringLiteral("catppuccin-mocha"),
+                                  QStringLiteral("catppuccin-latte"), QStringLiteral("nord"),
+                                  QStringLiteral("tokyo-night"), QStringLiteral("gruvbox")};
+    QCOMPARE(ids, expected);
+    for (const auto &info : catalog) {
+        QVERIFY(QFile::exists(info.path));
+        QVERIFY(!info.name.isEmpty());
+    }
+}
+
+void ThemeManagerTest::prismaPaletteFromResourceApplies()
+{
+    ThemeManager theme;
+    theme.setMode(ThemeManager::Mode::Prisma);
+    theme.setPrismaPalette(QStringLiteral(":/theme/nord.json"));
+    QVERIFY(qApp->palette().color(QPalette::Window) != m_defaultWindow);
+    QVERIFY(!qApp->styleSheet().isEmpty());
 }
 
 void ThemeManagerTest::validJsonAppliesPalette()

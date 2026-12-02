@@ -4,6 +4,7 @@ project(fm VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
@@ -11,6 +12,7 @@ endif()
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
 add_executable(fm
+  resources/themes.qrc
   src/main.cpp
   src/MainWindow.cpp
   src/FileTab.cpp
@@ -57,7 +59,7 @@ if(BUILD_TESTING)
   add_test(NAME recentes_manager_test COMMAND recentes_manager_test)
   set_tests_properties(recentes_manager_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-  add_executable(theme_manager_test tests/theme_manager_test.cpp src/ThemeManager.cpp)
+  add_executable(theme_manager_test tests/theme_manager_test.cpp src/ThemeManager.cpp resources/themes.qrc)
   target_include_directories(theme_manager_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(theme_manager_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME theme_manager_test COMMAND theme_manager_test)

@@ -5,6 +5,13 @@
 #include <QObject>
 #include <QPalette>
 #include <QTimer>
+#include <QVector>
+
+struct PrismaPaletteInfo {
+    QString id;
+    QString name;
+    QString path;
+};
 
 // Aplica a paleta ativa do Prisma como QPalette + stylesheet no app inteiro,
 // segundo o modo escolhido: System (paleta nativa do ambiente), Shell (JSON
@@ -22,6 +29,9 @@ public:
     Mode mode() const { return m_mode; }
     void setMode(Mode mode);
     QPalette nativePalette() const { return m_nativePalette; }
+
+    static QVector<PrismaPaletteInfo> prismaCatalog();
+    void setPrismaPalette(const QString &path);
 
     // Modo inicial: CLI/env forçam Shell nesta execução; sem override, o modo
     // salvo vale (chave vazia/inválida = System, instalação nova).
