@@ -123,6 +123,9 @@ bool ThemeManager::eventFilter(QObject *obj, QEvent *event)
 void ThemeManager::setThemeFile(const QString &path)
 {
     m_path = path;
+    // Ligar a fonte shell também ativa o modo Shell: quem chama está pedindo
+    // essa fonte, e o watcher passa a reagir às mudanças do arquivo.
+    m_mode = Mode::Shell;
     reload();
 }
 

@@ -23,6 +23,9 @@ private slots:
     void resolveInitialModeReadsSavedKey();
     void initialModeMigratesLegacyShellFile();
     void modeKeyRoundTrip();
+    void systemModeRestoresNativePaletteAndClearsStyleSheet();
+    void systemModeIgnoresShellFileChanges();
+    void switchingBackToSystemStopsWatcher();
     void validJsonAppliesPalette();
     void invalidJsonKeepsLastPalette();
     void invalidReloadDoesNotEmitDefault();
@@ -107,6 +110,60 @@ void ThemeManagerTest::modeKeyRoundTrip()
              ThemeManager::Mode::Prisma);
     QCOMPARE(ThemeManager::modeFromKey(QStringLiteral("inexistente")),
              ThemeManager::Mode::System);
+}
+
+void ThemeManagerTest::systemModeRestoresNativePaletteAndClearsStyleSheet()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("colors.json"));
+    writeDirect(path, QStringLiteral("{\"surface\":\"#112233\",\"primary\":\"#445566\"}"));
+    ThemeManager theme;
+    theme.setShellFile(path);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#112233")));
+    QVERIFY(!qApp->styleSheet().isEmpty());
+
+    theme.setMode(ThemeManager::Mode::System);
+    QCOMPARE(qApp->styleSheet(), QString());
+    QCOMPARE(qApp->palette(), theme.nativePalette());
+    QCOMPARE(qApp->palette().color(QPalette::Window), m_defaultWindow);
+    QCOMPARE(theme.mode(), ThemeManager::Mode::System);
+}
+
+void ThemeManagerTest::systemModeIgnoresShellFileChanges()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("colors.json"));
+    writeDirect(path, QStringLiteral("{\"surface\":\"#112233\",\"primary\":\"#445566\"}"));
+    ThemeManager theme;
+    theme.setShellFile(path);
+    theme.setMode(ThemeManager::Mode::System);
+    const QPalette afterSystem = qApp->palette();
+
+    writeAtomic(path, QStringLiteral("{\"surface\":\"#AA0000\",\"primary\":\"#00AA00\"}"));
+    QTest::qWait(300);
+
+    QCOMPARE(qApp->palette(), afterSystem);
+}
+
+void ThemeManagerTest::switchingBackToSystemStopsWatcher()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("colors.json"));
+    writeDirect(path, QStringLiteral("{\"surface\":\"#112233\",\"primary\":\"#445566\"}"));
+    ThemeManager theme;
+    theme.setShellFile(path);
+    theme.setMode(ThemeManager::Mode::Shell);
+    writeAtomic(path, QStringLiteral("{\"surface\":\"#AA0000\",\"primary\":\"#00AA00\"}"));
+    QTest::qWait(300);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#AA0000")));
+
+    theme.setMode(ThemeManager::Mode::System);
+    writeAtomic(path, QStringLiteral("{\"surface\":\"#00BB00\",\"primary\":\"#00AA00\"}"));
+    QTest::qWait(300);
+    QVERIFY(qApp->palette().color(QPalette::Window) != QColor(QStringLiteral("#00BB00")));
 }
 
 void ThemeManagerTest::validJsonAppliesPalette()

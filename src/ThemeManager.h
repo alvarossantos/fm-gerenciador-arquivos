@@ -21,6 +21,7 @@ public:
 
     Mode mode() const { return m_mode; }
     void setMode(Mode mode);
+    QPalette nativePalette() const { return m_nativePalette; }
 
     // Modo inicial: CLI/env forçam Shell nesta execução; sem override, o modo
     // salvo vale (chave vazia/inválida = System, instalação nova).
