@@ -38,6 +38,28 @@ QString uiPresetKey(UiPreset preset)
     return QStringLiteral("balanced");
 }
 
+QString themeModePrefKey(ThemeModePref mode)
+{
+    switch (mode) {
+    case ThemeModePref::Shell:
+        return QStringLiteral("shell");
+    case ThemeModePref::Prisma:
+        return QStringLiteral("prisma");
+    case ThemeModePref::System:
+        break;
+    }
+    return QStringLiteral("system");
+}
+
+ThemeModePref themeModePrefFromKey(const QString &key)
+{
+    if (key == QLatin1String("shell"))
+        return ThemeModePref::Shell;
+    if (key == QLatin1String("prisma"))
+        return ThemeModePref::Prisma;
+    return ThemeModePref::System;
+}
+
 UiPreferences defaultUiPreferences(UiPreset preset)
 {
     UiPreferences prefs;
@@ -119,6 +141,12 @@ UiPreferences loadUiPreferences(QSettings &settings)
     if (settings.contains(QLatin1String("ui/gridDate")))
         prefs.gridDate = settings.value(QLatin1String("ui/gridDate")).toBool();
 
+    if (settings.contains(QLatin1String("theme/mode")))
+        prefs.themeMode = themeModePrefFromKey(
+            settings.value(QLatin1String("theme/mode")).toString());
+    prefs.prismaPalette = settings.value(QLatin1String("theme/prismaPalette")).toString();
+    prefs.prismaImportFile = settings.value(QLatin1String("theme/prismaImportFile")).toString();
+
     return prefs;
 }
 
@@ -131,4 +159,7 @@ void saveUiPreferences(QSettings &settings, const UiPreferences &prefs)
     settings.setValue(QLatin1String("ui/preview"), prefs.preview);
     settings.setValue(QLatin1String("ui/gridSize"), prefs.gridSize);
     settings.setValue(QLatin1String("ui/gridDate"), prefs.gridDate);
+    settings.setValue(QLatin1String("theme/mode"), themeModePrefKey(prefs.themeMode));
+    settings.setValue(QLatin1String("theme/prismaPalette"), prefs.prismaPalette);
+    settings.setValue(QLatin1String("theme/prismaImportFile"), prefs.prismaImportFile);
 }
