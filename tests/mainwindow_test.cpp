@@ -4283,13 +4283,13 @@ void MainWindowTest::recentesTruncatedAtTwoEightyPixels()
     }
     QVERIFY(unavailableColor.isValid());
 
-    // Troca a paleta com a página aberta e confirma que a cor acompanha a mudança.
+    // Troca a paleta com a página aberta e confirma que a cor acompanha a mudança
+    // sem navegar ou recarregar: o eventFilter reconstrói a lista no PaletteChange.
     QPalette newPalette = list->palette();
     const QColor newDisabledColor = QColor("#123456");
     newPalette.setColor(QPalette::Disabled, QPalette::Text, newDisabledColor);
     list->setPalette(newPalette);
-    tab->goTo(dir.path());
-    tab->goTo(FileTab::RecentesRoute); // força rebuild com a nova paleta
+    QApplication::processEvents(); // entrega o PaletteChange ao eventFilter
     for (int i = 0; i < list->count(); ++i) {
         if (list->item(i)->data(Qt::UserRole).toString() == QDir::cleanPath(fileA)) {
             QCOMPARE(list->item(i)->foreground().color(), newDisabledColor);

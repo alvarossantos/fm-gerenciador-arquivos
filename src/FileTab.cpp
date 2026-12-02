@@ -759,6 +759,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     // ElideMiddle mantém o início (nome) e o fim (pasta) visíveis após truncamento,
     // permitindo distinguir entradas com o mesmo nome em pastas diferentes.
     m_recentesList->setTextElideMode(Qt::ElideMiddle);
+    m_recentesList->installEventFilter(this);
     recentesLayout->addWidget(m_recentesList, 1);
 
     m_clearRecentesButton = new QPushButton(tr("Limpar histórico…"), m_recentesPage);
@@ -1885,6 +1886,13 @@ void FileTab::appendFavoriteActions(QMenu *menu, QListWidgetItem *item)
 
 bool FileTab::eventFilter(QObject *obj, QEvent *event)
 {
+    if (obj == m_recentesList && event->type() == QEvent::PaletteChange) {
+        // A cor dos itens indisponíveis é derivada da paleta ativa; ao trocar
+        // a paleta com a página aberta, reconstruir para refletir a nova cor
+        // sem exigir navegação ou recarregamento.
+        rebuildRecentes();
+        return false;
+    }
     if (obj == m_homeLocations && event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
         QListWidgetItem *current = m_homeLocations->currentItem();
