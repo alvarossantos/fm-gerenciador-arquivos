@@ -557,6 +557,7 @@ private slots:
     void prismaCatalogActionsApplyPalette();
     void prismaImportPersistsAndApplies();
     void modeSwitchClearsInheritedShellEnv();
+    void recentesSelectionAndScrollSurviveThemeModeSwitch();
     void recentesExecutableChooserLaunchAndCancel();
     void recentesCopyShortcutCopiesPath();
     void recentesTruncatedAtTwoEightyPixels();
@@ -4235,6 +4236,44 @@ void MainWindowTest::modeSwitchClearsInheritedShellEnv()
     menuAction(menu, QStringLiteral("Seguir o sistema"))->trigger();
     QApplication::processEvents();
     QVERIFY(qgetenv("FM_THEME_FILE").isEmpty());
+}
+
+void MainWindowTest::recentesSelectionAndScrollSurviveThemeModeSwitch()
+{
+    QTemporaryDir dir;
+    TempConfig config;
+    for (int i = 0; i < 50; ++i) {
+        QFile f(dir.filePath(QStringLiteral("a%1.txt").arg(i)));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("x");
+    }
+    MainWindow w(dir.path());
+    w.show();
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    auto *model = w.recentesModel();
+    for (int i = 0; i < 50; ++i)
+        model->add(dir.filePath(QStringLiteral("a%1.txt").arg(i)));
+    QVERIFY(tab->goTo(FileTab::RecentesRoute));
+    auto *list = tab->findChild<QListWidget *>(QStringLiteral("recentesList"));
+    QVERIFY(list->count() > 10);
+
+    list->setCurrentRow(1);
+    const QString selectedBefore = list->currentItem()->data(Qt::UserRole).toString();
+    list->verticalScrollBar()->setValue(list->verticalScrollBar()->maximum() / 2);
+    const int scrollBefore = list->verticalScrollBar()->value();
+    QVERIFY(scrollBefore > 0);
+
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    menuAction(menu, QStringLiteral("Seguir tema da shell"))->trigger();
+    QApplication::processEvents();
+    QCOMPARE(list->currentItem()->data(Qt::UserRole).toString(), selectedBefore);
+    QCOMPARE(list->verticalScrollBar()->value(), scrollBefore);
+
+    menuAction(menu, QStringLiteral("Seguir o sistema"))->trigger();
+    QApplication::processEvents();
+    QCOMPARE(list->currentItem()->data(Qt::UserRole).toString(), selectedBefore);
+    QCOMPARE(list->verticalScrollBar()->value(), scrollBefore);
 }
 
 void MainWindowTest::recentesExecutableChooserLaunchAndCancel()
