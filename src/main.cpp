@@ -54,8 +54,8 @@ int main(int argc, char *argv[])
 
     const QStringList args = parser.positionalArguments();
     MainWindow w(args.isEmpty() ? QDir::homePath() : args.first());
-    w.setThemeManager(&theme);
     w.setThemeFile(shellFile);
+    w.setThemeManager(&theme);
     QObject::connect(&w, &MainWindow::newWindowRequested, &w, [](const QStringList &args) {
         QProcess::startDetached(QCoreApplication::applicationFilePath(), args);
     });

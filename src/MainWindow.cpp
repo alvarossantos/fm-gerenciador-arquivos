@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "FileTab.h"
+#include "ThemeManager.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -13,6 +14,7 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QEvent>
+#include <QFileDialog>
 #include <QFontMetrics>
 #include <QFormLayout>
 #include <QHash>
@@ -213,7 +215,9 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
         const FileTab *tab = currentTab();
         const QString path = tab ? tab->currentDirectory() : QDir::homePath();
         QStringList args{path};
-        if (!m_themeFile.isEmpty())
+        // Só repassar a fonte shell quando o modo Shell estiver ativo; trocar
+        // para System/Prisma não pode reativar a fonte anterior na nova janela.
+        if (m_ui.themeMode == ThemeModePref::Shell && !m_themeFile.isEmpty())
             args << QStringLiteral("--theme-file") << m_themeFile;
         emit newWindowRequested(args);
     });
@@ -245,6 +249,54 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_restoreDefaultsAct = interfaceMenu->addAction(tr("Restaurar padrões"));
     QAction *customizeAct = interfaceMenu->addAction(tr("Personalizar…"));
     connect(customizeAct, &QAction::triggered, this, &MainWindow::openCustomizeDialog);
+
+    // ----- Aparência → Tema -----
+    auto *appearanceMenu = m_filesMenu->addMenu(tr("Aparência"));
+    appearanceMenu->setObjectName(QStringLiteral("appearanceMenu"));
+    m_themeMenu = appearanceMenu->addMenu(tr("Tema"));
+    m_themeMenu->setObjectName(QStringLiteral("themeMenu"));
+
+    m_themeSystemAct = m_themeMenu->addAction(tr("Seguir o sistema"));
+    m_themeSystemAct->setCheckable(true);
+    connect(m_themeSystemAct, &QAction::triggered, this, [this] {
+        applyThemeMode(ThemeModePref::System, QString(), QString());
+    });
+
+    m_themeShellAct = m_themeMenu->addAction(tr("Seguir tema da shell"));
+    m_themeShellAct->setCheckable(true);
+    connect(m_themeShellAct, &QAction::triggered, this, [this] {
+        const QString chosen = shellFileDialogHook()
+            ? shellFileDialogHook()()
+            : QFileDialog::getOpenFileName(this, tr("Seguir tema da shell"),
+                                           m_themeFile, tr("Paleta JSON (*.json)"));
+        if (chosen.isEmpty())
+            return;
+        m_themeFile = chosen;
+        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+        s.setValue(QStringLiteral("theme/file"), chosen);
+        applyThemeMode(ThemeModePref::Shell, QString(), QString());
+    });
+    m_themeShellAct->setEnabled(!m_themeFile.isEmpty());
+
+    m_themeMenu->addSeparator();
+    for (const PrismaPaletteInfo &info : ThemeManager::prismaCatalog()) {
+        QAction *a = m_themeMenu->addAction(info.name);
+        a->setCheckable(true);
+        a->setObjectName(QStringLiteral("themePrisma%1Act").arg(info.id));
+        connect(a, &QAction::triggered, this, [this, info] {
+            applyThemeMode(ThemeModePref::Prisma, info.id, QString());
+        });
+    }
+    m_themeImportAct = m_themeMenu->addAction(tr("Importar JSON…"));
+    connect(m_themeImportAct, &QAction::triggered, this, [this] {
+        const QString chosen = prismaImportHook()
+            ? prismaImportHook()()
+            : QFileDialog::getOpenFileName(this, tr("Importar paleta JSON"),
+                                           QString(), tr("Paleta JSON (*.json)"));
+        if (chosen.isEmpty())
+            return;
+        applyThemeMode(ThemeModePref::Prisma, QString(), chosen);
+    });
 
     m_filesMenu->addSeparator();
 
@@ -407,6 +459,8 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_ui = loadUiPreferences(s);
     addTab(startPath);
     applyUiPreferences(m_ui);
+    // O tema inicial é aplicado por setThemeManager() (após o main resolver o
+    // modo e o caminho); chamar aqui limparia um tema já aplicado externamente.
     statusBar()->showMessage(QString());
 }
 
@@ -593,9 +647,94 @@ void MainWindow::applyUiPreferences(const UiPreferences &prefs)
     saveUiPreferences(s, prefs);
 }
 
+void MainWindow::setThemeFile(const QString &path)
+{
+    m_themeFile = path;
+    m_themeShellAct->setEnabled(!path.isEmpty());
+    // Configurar a fonte shell também seleciona o modo Shell (espelha o
+    // ThemeManager); quem chama está pedindo essa fonte.
+    m_ui.themeMode = ThemeModePref::Shell;
+    if (m_themeManager && !path.isEmpty())
+        m_themeManager->setShellFile(path);
+}
+
+void MainWindow::setThemeManager(ThemeManager *manager)
+{
+    m_themeManager = manager;
+    if (m_themeManager)
+        applyThemeMode(m_ui.themeMode, m_ui.prismaPalette, m_ui.prismaImportFile);
+}
+
 UiPreferences MainWindow::uiPreferences() const
 {
     return m_ui;
+}
+
+std::function<QString()> &MainWindow::shellFileDialogHook()
+{
+    static std::function<QString()> hook;
+    return hook;
+}
+
+std::function<QString()> &MainWindow::prismaImportHook()
+{
+    static std::function<QString()> hook;
+    return hook;
+}
+
+void MainWindow::applyThemeMode(ThemeModePref mode, const QString &prismaId,
+                                const QString &prismaImportFile)
+{
+    // Sem manager injetado (main.cpp), o menu precisa funcionar de todo modo.
+    if (!m_themeManager)
+        m_themeManager = new ThemeManager(this);
+
+    // O filho (Nova janela) herda o ambiente: FM_THEME_FILE reativaria o JSON
+    // herdado pelo main.cpp mesmo sem --theme-file. Ao sair do modo Shell, a
+    // variável herdada não pode mais valer para a próxima execução do filho.
+    if (mode != ThemeModePref::Shell)
+        qunsetenv("FM_THEME_FILE");
+
+    m_ui.themeMode = mode;
+    m_ui.prismaPalette = prismaId;
+    m_ui.prismaImportFile = prismaImportFile;
+    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+    saveUiPreferences(s, m_ui);
+
+    const QSignalBlocker blockSystem(m_themeSystemAct);
+    const QSignalBlocker blockShell(m_themeShellAct);
+    m_themeSystemAct->setChecked(mode == ThemeModePref::System);
+    m_themeShellAct->setChecked(mode == ThemeModePref::Shell);
+    m_themeShellAct->setEnabled(!m_themeFile.isEmpty());
+    for (QAction *a : m_themeMenu->actions()) {
+        if (!a->objectName().startsWith(QStringLiteral("themePrisma")))
+            continue;
+        const QSignalBlocker block(a);
+        a->setChecked(mode == ThemeModePref::Prisma
+                      && a->objectName() == QStringLiteral("themePrisma%1Act").arg(prismaId));
+    }
+
+    switch (mode) {
+    case ThemeModePref::System:
+        m_themeManager->setMode(ThemeManager::Mode::System);
+        break;
+    case ThemeModePref::Shell:
+        if (!m_themeFile.isEmpty())
+            m_themeManager->setShellFile(m_themeFile);
+        break;
+    case ThemeModePref::Prisma:
+        if (!prismaImportFile.isEmpty()) {
+            m_themeManager->setPrismaPalette(prismaImportFile);
+        } else {
+            for (const PrismaPaletteInfo &info : ThemeManager::prismaCatalog()) {
+                if (info.id == prismaId) {
+                    m_themeManager->setPrismaPalette(info.path);
+                    break;
+                }
+            }
+        }
+        break;
+    }
 }
 
 void MainWindow::rebuildTabsMenu()

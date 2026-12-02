@@ -551,6 +551,12 @@ private slots:
     void recentesClearCancelKeepsHistory();
     void recentesRowShowsNameAndFolderAndCopiesPath();
     void recentesUnavailableEntryIsMarked();
+    void themeMenuOffersThreeModes();
+    void themeModeSwitchPersistsAndApplies();
+    void newWindowDoesNotReactivatePreviousSourceAfterModeSwitch();
+    void prismaCatalogActionsApplyPalette();
+    void prismaImportPersistsAndApplies();
+    void modeSwitchClearsInheritedShellEnv();
     void recentesExecutableChooserLaunchAndCancel();
     void recentesCopyShortcutCopiesPath();
     void recentesTruncatedAtTwoEightyPixels();
@@ -4094,6 +4100,141 @@ void MainWindowTest::recentesUnavailableEntryIsMarked()
     QCOMPARE(list->count(), 1);
     QVERIFY(list->item(0)->font().strikeOut());
     QCOMPARE(list->item(0)->toolTip(), QDir::cleanPath(file));
+}
+
+void MainWindowTest::themeMenuOffersThreeModes()
+{
+    TempConfig config;
+    MainWindow w(QDir::homePath());
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    QVERIFY(menu);
+    QVERIFY(menuAction(menu, QStringLiteral("Seguir o sistema")));
+    QVERIFY(menuAction(menu, QStringLiteral("Seguir tema da shell")));
+    QVERIFY(menuAction(menu, QStringLiteral("Angel")));
+    QVERIFY(menuAction(menu, QStringLiteral("Importar JSON…")));
+}
+
+void MainWindowTest::themeModeSwitchPersistsAndApplies()
+{
+    TempConfig config;
+    MainWindow w(QDir::homePath());
+    w.show();
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    const int windowBefore = qApp->palette().color(QPalette::Window).value();
+    QAction *prisma = menuAction(menu, QStringLiteral("Nord"));
+    QVERIFY(prisma);
+    prisma->trigger();
+    QApplication::processEvents();
+
+    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+    QCOMPARE(s.value(QStringLiteral("theme/mode")).toString(), QStringLiteral("prisma"));
+    QCOMPARE(s.value(QStringLiteral("theme/prismaPalette")).toString(), QStringLiteral("nord"));
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#2e3440")));
+    QVERIFY(windowBefore != qApp->palette().color(QPalette::Window).value());
+
+    QAction *system = menuAction(menu, QStringLiteral("Seguir o sistema"));
+    QVERIFY(system);
+    system->trigger();
+    QApplication::processEvents();
+    QCOMPARE(s.value(QStringLiteral("theme/mode")).toString(), QStringLiteral("system"));
+    QCOMPARE(qApp->styleSheet(), QString());
+}
+
+void MainWindowTest::newWindowDoesNotReactivatePreviousSourceAfterModeSwitch()
+{
+    TempConfig config;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("paleta.json"));
+    { QFile f(file); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("{}"); }
+    MainWindow w(QDir::homePath());
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    QString chosen = file;
+    MainWindow::setShellFileDialogHookForTests([&chosen] { return chosen; });
+    const auto reset = qScopeGuard([] { MainWindow::setShellFileDialogHookForTests({}); });
+    menuAction(menu, QStringLiteral("Seguir tema da shell"))->trigger();
+    QApplication::processEvents();
+    QSignalSpy windows(&w, &MainWindow::newWindowRequested);
+    menuAction(menu, QStringLiteral("Nord"))->trigger();
+    QApplication::processEvents();
+    findAction(&w, QStringLiteral("Nova janela"))->trigger();
+    QCOMPARE(windows.count(), 1);
+    const QStringList args = windows.at(0).at(0).toStringList();
+    QVERIFY2(!args.contains(QStringLiteral("--theme-file")),
+             qPrintable(args.join(QStringLiteral(" "))));
+}
+
+void MainWindowTest::prismaCatalogActionsApplyPalette()
+{
+    TempConfig config;
+    MainWindow w(QDir::homePath());
+    w.show();
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    const QPalette before = qApp->palette();
+    menuAction(menu, QStringLiteral("Angel"))->trigger();
+    QApplication::processEvents();
+    QVERIFY(qApp->palette() != before);
+}
+
+void MainWindowTest::prismaImportPersistsAndApplies()
+{
+    TempConfig config;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString import = dir.filePath(QStringLiteral("importada.json"));
+    { QFile f(import); QVERIFY(f.open(QIODevice::WriteOnly));
+      f.write(QStringLiteral("{\"surface\":\"#101014\",\"primary\":\"#66AA88\"}").toUtf8()); }
+
+    MainWindow w(QDir::homePath());
+    w.show();
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    MainWindow::setPrismaImportHookForTests([&import] { return import; });
+    const auto reset = qScopeGuard([] { MainWindow::setPrismaImportHookForTests({}); });
+    menuAction(menu, QStringLiteral("Importar JSON…"))->trigger();
+    QApplication::processEvents();
+
+    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+    QCOMPARE(s.value(QStringLiteral("theme/mode")).toString(), QStringLiteral("prisma"));
+    QCOMPARE(s.value(QStringLiteral("theme/prismaImportFile")).toString(), import);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#101014")));
+}
+
+void MainWindowTest::modeSwitchClearsInheritedShellEnv()
+{
+    // Processo original iniciado com FM_THEME_FILE (modo Shell forçado): o
+    // filho herda a variável mesmo sem --theme-file. Sair do modo Shell
+    // precisa limpá-la, ou a nova janela reativaria o JSON pelo main.cpp.
+    TempConfig config;
+    {
+        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+        s.setValue(QStringLiteral("theme/mode"), QStringLiteral("shell"));
+    }
+    const QByteArray oldEnv = qgetenv("FM_THEME_FILE");
+    qputenv("FM_THEME_FILE", "/tmp/paleta-herdada.json");
+    const auto restoreEnv = qScopeGuard([&oldEnv] {
+        if (oldEnv.isNull())
+            qunsetenv("FM_THEME_FILE");
+        else
+            qputenv("FM_THEME_FILE", oldEnv);
+    });
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("paleta.json"));
+    { QFile f(file); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("{}"); }
+
+    MainWindow w(QDir::homePath());
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    QString chosen = file;
+    MainWindow::setShellFileDialogHookForTests([&chosen] { return chosen; });
+    const auto reset = qScopeGuard([] { MainWindow::setShellFileDialogHookForTests({}); });
+    menuAction(menu, QStringLiteral("Seguir tema da shell"))->trigger();
+    QApplication::processEvents();
+    QCOMPARE(qgetenv("FM_THEME_FILE"), QByteArray("/tmp/paleta-herdada.json"));
+
+    menuAction(menu, QStringLiteral("Seguir o sistema"))->trigger();
+    QApplication::processEvents();
+    QVERIFY(qgetenv("FM_THEME_FILE").isEmpty());
 }
 
 void MainWindowTest::recentesExecutableChooserLaunchAndCancel()

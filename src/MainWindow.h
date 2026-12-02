@@ -2,6 +2,10 @@
 #include <QMainWindow>
 #include <QStringList>
 
+#include <functional>
+#include <QString>
+#include <QVector>
+
 #include "FavoritesModel.h"
 #include "OperationsManager.h"
 #include "RecentesManager.h"
@@ -20,6 +24,12 @@ class QTabWidget;
 class QToolBar;
 class QToolButton;
 
+#include <functional>
+#include <QString>
+#include <QVector>
+
+struct PrismaPaletteInfo;
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -27,8 +37,10 @@ public:
     void setBenchMode(bool on);
     void applyUiPreferences(const UiPreferences &prefs);
     UiPreferences uiPreferences() const;
-    void setThemeFile(const QString &path) { m_themeFile = path; }
-    void setThemeManager(ThemeManager *manager) { m_themeManager = manager; }
+    void setThemeFile(const QString &path);
+    void setThemeManager(ThemeManager *manager);
+    static void setShellFileDialogHookForTests(std::function<QString()> hook) { shellFileDialogHook() = std::move(hook); }
+    static void setPrismaImportHookForTests(std::function<QString()> hook) { prismaImportHook() = std::move(hook); }
     FavoritesModel *favorites() { return &m_favorites; }
     RecentesModel *recentesModel() { return m_recentes.model(); }
 
@@ -43,6 +55,10 @@ protected:
     void resizeEvent(QResizeEvent *e) override;
 
 private:
+    static std::function<QString()> &shellFileDialogHook();
+    static std::function<QString()> &prismaImportHook();
+    void applyThemeMode(ThemeModePref mode, const QString &prismaId,
+                        const QString &prismaImportFile);
     FileTab *currentTab() const;
     FileTab *addTab(const QString &path);
     void closeTab(int index);
@@ -77,6 +93,10 @@ private:
     QAction *m_gridSizeAct = nullptr;
     QAction *m_gridDateAct = nullptr;
     QAction *m_newTabAct = nullptr;
+    QMenu *m_themeMenu = nullptr;
+    QAction *m_themeSystemAct = nullptr;
+    QAction *m_themeShellAct = nullptr;
+    QAction *m_themeImportAct = nullptr;
     QAction *m_presetCompactAct = nullptr;
     QAction *m_presetBalancedAct = nullptr;
     QAction *m_presetAdvancedAct = nullptr;
