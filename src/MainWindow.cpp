@@ -67,7 +67,7 @@ constexpr SortActionSpec kSortActions[] = {
 MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     : QMainWindow(parent), m_operations(this)
 {
-    setWindowTitle(QStringLiteral("fm"));
+    setWindowTitle(QStringLiteral("Prisma"));
     resize(1100, 680);
     QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
     restoreGeometry(s.value(QStringLiteral("window/geometry")).toByteArray());
@@ -254,7 +254,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     auto *helpAct = new QAction(tr("Ajuda"), this);
     helpAct->setObjectName(QStringLiteral("helpAction"));
     connect(helpAct, &QAction::triggered, this, &MainWindow::openHelpDialog);
-    auto *aboutAct = new QAction(tr("Sobre o fm"), this);
+    auto *aboutAct = new QAction(tr("Sobre o Prisma"), this);
     aboutAct->setObjectName(QStringLiteral("aboutAction"));
     connect(aboutAct, &QAction::triggered, this, &MainWindow::openAboutDialog);
     m_filesMenu->addAction(shortcutsAct);
@@ -451,7 +451,7 @@ FileTab *MainWindow::addTab(const QString &path)
     connect(tab, &FileTab::pathChanged, this, [this, tab](const QString &p) {
         if (tab == currentTab()) {
             m_pathEdit->setText(p);
-            setWindowTitle(QStringLiteral("%1 — fm")
+            setWindowTitle(QStringLiteral("%1 — Prisma")
                                .arg(p == FileTab::HomeRoute ? tr("Início")
                                     : p == FileTab::RecentesRoute ? tr("Recentes")
                                                                   : p));
@@ -501,7 +501,7 @@ void MainWindow::syncToolbar()
     m_forward->setEnabled(t->canGoForward());
     m_up->setEnabled(!t->isVirtualRoute());
     m_pathEdit->setText(t->currentPath());
-    setWindowTitle(QStringLiteral("%1 — fm")
+    setWindowTitle(QStringLiteral("%1 — Prisma")
                        .arg(t->isHome() ? tr("Início")
                             : t->isRecentes() ? tr("Recentes")
                                               : t->currentPath()));
@@ -645,8 +645,8 @@ void MainWindow::openHelpDialog()
 
 void MainWindow::openAboutDialog()
 {
-    QMessageBox::about(this, tr("Sobre o fm"),
-                       tr("fm — gerenciador de arquivos\nQt %1").arg(QLatin1String(QT_VERSION_STR)));
+    QMessageBox::about(this, tr("Sobre o Prisma"),
+                       tr("Prisma — Gerenciador de arquivos\nQt %1").arg(QLatin1String(QT_VERSION_STR)));
 }
 
 void MainWindow::openCustomizeDialog()

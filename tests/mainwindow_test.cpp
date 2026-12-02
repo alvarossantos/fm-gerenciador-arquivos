@@ -2224,7 +2224,7 @@ void MainWindowTest::localDialogsHaveReadableText()
     QVERIFY2(shortcutsText.contains(QStringLiteral("Fechar aba")), "Ctrl+W ausente nos atalhos");
     QVERIFY2(shortcutsText.contains(QStringLiteral("Ctrl+W")), "Ctrl+W ausente nos atalhos");
     QVERIFY2(!dialogText(help).isEmpty(), "Ajuda sem texto");
-    QVERIFY2(!dialogText(about).isEmpty(), "Sobre o fm sem texto");
+    QVERIFY2(!dialogText(about).isEmpty(), "Sobre o Prisma sem texto");
 }
 
 void MainWindowTest::sortIsPerTabAndSurvivesRefresh()
@@ -3647,7 +3647,7 @@ void MainWindowTest::homeRouteUpdatesToolbarAndBreadcrumb()
     places->setCurrentRow(0);
     emit places->itemClicked(places->item(0));
     QVERIFY(qobject_cast<FileTab *>(w.findChild<QTabWidget *>()->currentWidget())->isHome());
-    QVERIFY(w.windowTitle().startsWith(QStringLiteral("Início — fm")));
+    QVERIFY(w.windowTitle().startsWith(QStringLiteral("Início — Prisma")));
     QCOMPARE(w.findChild<QLineEdit *>(QStringLiteral("pathEdit"))->text(), FileTab::HomeRoute);
     const auto crumbs = breadcrumbButtons(&w);
     QCOMPARE(crumbs.size(), 1);
@@ -3676,6 +3676,13 @@ void MainWindowTest::directHomeRouteUsesRealDirectoryAndTitle()
     findAction(&w, QStringLiteral("Nova janela"))->trigger();
     QCOMPARE(windows.count(), 1);
     QCOMPARE(windows.at(0).at(0).toStringList().first(), QDir::homePath());
+
+    // Título de uma pasta real: "<pasta> — Prisma"
+    QTemporaryDir realDir;
+    const QString folder = QDir(realDir.path()).filePath(QStringLiteral("pasta-titulo"));
+    QVERIFY(QDir().mkpath(folder));
+    QVERIFY(tab->goTo(folder));
+    QCOMPARE(w.windowTitle(), QStringLiteral("%1 — Prisma").arg(QDir::cleanPath(folder)));
 }
 
 void MainWindowTest::newTabAndWindowFromHomeUseRealDirectory()
@@ -3909,7 +3916,7 @@ void MainWindowTest::recentesPageNavigationInAllPresets()
 
         QVERIFY(tab->isRecentes());
         QCOMPARE(stack->currentWidget()->objectName(), QStringLiteral("recentesPage"));
-        QVERIFY(w.windowTitle().startsWith(QStringLiteral("Recentes — fm")));
+        QVERIFY(w.windowTitle().startsWith(QStringLiteral("Recentes — Prisma")));
         QCOMPARE(w.findChild<QLineEdit *>(QStringLiteral("pathEdit"))->text(),
                  FileTab::RecentesRoute);
         const auto crumbs = breadcrumbButtons(&w);
