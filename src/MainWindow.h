@@ -4,6 +4,7 @@
 
 #include "FavoritesModel.h"
 #include "OperationsManager.h"
+#include "RecentesManager.h"
 #include "UiPreferences.h"
 
 class FileTab;
@@ -27,6 +28,7 @@ public:
     UiPreferences uiPreferences() const;
     void setThemeFile(const QString &path) { m_themeFile = path; }
     FavoritesModel *favorites() { return &m_favorites; }
+    RecentesModel *recentesModel() { return m_recentes.model(); }
 
 signals:
     void firstPaint();
@@ -86,6 +88,7 @@ private:
     QString m_themeFile;
     OperationsManager m_operations;
     FavoritesModel m_favorites;
+    RecentesManager m_recentes;
     QAction *m_operationsAct = nullptr;
     int m_breadcrumbLimit = 4;
     bool m_bench = false;
