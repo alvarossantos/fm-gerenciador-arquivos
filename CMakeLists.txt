@@ -22,6 +22,9 @@ add_executable(fm
   src/OperationsManager.cpp
   src/OperationsPanel.cpp
   src/FavoritesModel.cpp
+  src/RecentesModel.cpp
+  src/RecentesManager.cpp
+  src/RecentesWorker.cpp
 )
 target_link_libraries(fm PRIVATE Qt6::Widgets)
 target_compile_options(fm PRIVATE -Wall -Wextra)
@@ -42,18 +45,30 @@ if(BUILD_TESTING)
   target_link_libraries(favorites_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME favorites_test COMMAND favorites_test)
   set_tests_properties(favorites_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  add_executable(recentes_test tests/recentes_test.cpp src/RecentesModel.cpp)
+  target_include_directories(recentes_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(recentes_test PRIVATE Qt6::Widgets Qt6::Test)
+  add_test(NAME recentes_test COMMAND recentes_test)
+  set_tests_properties(recentes_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+  add_executable(recentes_manager_test tests/recentes_manager_test.cpp src/RecentesManager.cpp src/RecentesModel.cpp src/RecentesWorker.cpp)
+  target_include_directories(recentes_manager_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(recentes_manager_test PRIVATE Qt6::Widgets Qt6::Test)
+  add_test(NAME recentes_manager_test COMMAND recentes_manager_test)
+  set_tests_properties(recentes_manager_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
   add_executable(theme_manager_test tests/theme_manager_test.cpp src/ThemeManager.cpp)
   target_include_directories(theme_manager_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(theme_manager_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME theme_manager_test COMMAND theme_manager_test)
   set_tests_properties(theme_manager_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   add_test(NAME bench_smoke COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench_smoke.sh $<TARGET_FILE:fm>)
-  add_executable(filetab_test tests/filetab_test.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp)
+  add_executable(filetab_test tests/filetab_test.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/RecentesModel.cpp src/RecentesManager.cpp src/RecentesWorker.cpp)
   target_include_directories(filetab_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(filetab_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME filetab_test COMMAND filetab_test)
   set_tests_properties(filetab_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-  add_executable(mainwindow_test tests/mainwindow_test.cpp src/MainWindow.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThemeManager.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/FileOperations.cpp src/OperationsManager.cpp src/OperationsPanel.cpp)
+  add_executable(mainwindow_test tests/mainwindow_test.cpp src/MainWindow.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThemeManager.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/FileOperations.cpp src/OperationsManager.cpp src/OperationsPanel.cpp src/RecentesManager.cpp src/RecentesWorker.cpp src/RecentesModel.cpp)
   target_include_directories(mainwindow_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(mainwindow_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME mainwindow_test COMMAND mainwindow_test)

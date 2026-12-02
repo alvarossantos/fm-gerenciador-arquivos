@@ -419,6 +419,8 @@ FileTab *MainWindow::addTab(const QString &path)
 {
     auto *tab = new FileTab(path);
     tab->setFavorites(&m_favorites);
+    tab->setRecentesModel(m_recentes.model());
+    tab->setRecentesManager(&m_recentes);
     tab->setOperationsEnabled(true);
     connect(tab, &FileTab::operationRequested, this,
             [this](const FileOps::Request &request) {
@@ -450,7 +452,9 @@ FileTab *MainWindow::addTab(const QString &path)
         if (tab == currentTab()) {
             m_pathEdit->setText(p);
             setWindowTitle(QStringLiteral("%1 — fm")
-                               .arg(p == FileTab::HomeRoute ? tr("Início") : p));
+                               .arg(p == FileTab::HomeRoute ? tr("Início")
+                                    : p == FileTab::RecentesRoute ? tr("Recentes")
+                                                                  : p));
             rebuildBreadcrumb();
             syncToolbar();
         }
@@ -495,10 +499,12 @@ void MainWindow::syncToolbar()
         return;
     m_back->setEnabled(t->canGoBack());
     m_forward->setEnabled(t->canGoForward());
-    m_up->setEnabled(!t->isHome());
+    m_up->setEnabled(!t->isVirtualRoute());
     m_pathEdit->setText(t->currentPath());
     setWindowTitle(QStringLiteral("%1 — fm")
-                       .arg(t->isHome() ? tr("Início") : t->currentPath()));
+                       .arg(t->isHome() ? tr("Início")
+                            : t->isRecentes() ? tr("Recentes")
+                                              : t->currentPath()));
 }
 
 void MainWindow::syncToolbarActions()
@@ -759,6 +765,20 @@ void MainWindow::rebuildBreadcrumb()
         b->setProperty("path", FileTab::HomeRoute);
         b->setToolTip(FileTab::HomeRoute);
         b->setText(tr("Início"));
+        b->setAutoRaise(true);
+        b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        connect(b, &QToolButton::clicked, this,
+                [this, b] { navigateBreadcrumb(b->property("path").toString()); });
+        m_pathLayout->addWidget(b);
+        return;
+    }
+
+    if (tab->isRecentes()) {
+        auto *b = new QToolButton(m_pathBar);
+        b->setObjectName(QStringLiteral("breadcrumbButton"));
+        b->setProperty("path", FileTab::RecentesRoute);
+        b->setToolTip(FileTab::RecentesRoute);
+        b->setText(tr("Recentes"));
         b->setAutoRaise(true);
         b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         connect(b, &QToolButton::clicked, this,
