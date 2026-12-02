@@ -54,13 +54,70 @@ QColor pick(const QHash<QString, QColor> &m, std::initializer_list<const char *>
 } // namespace
 
 ThemeManager::ThemeManager(QObject *parent)
-    : QObject(parent), m_basePalette(qApp->palette())
+    : QObject(parent), m_basePalette(qApp->palette()), m_nativePalette(qApp->palette())
 {
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(150);
     connect(&m_debounce, &QTimer::timeout, this, &ThemeManager::reload);
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_debounce.start(); });
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
+    qApp->installEventFilter(this);
+}
+
+QString ThemeManager::modeKey(Mode mode)
+{
+    switch (mode) {
+    case Mode::Shell:
+        return QStringLiteral("shell");
+    case Mode::Prisma:
+        return QStringLiteral("prisma");
+    case Mode::System:
+        break;
+    }
+    return QStringLiteral("system");
+}
+
+ThemeManager::Mode ThemeManager::modeFromKey(const QString &key)
+{
+    if (key == QLatin1String("shell"))
+        return Mode::Shell;
+    if (key == QLatin1String("prisma"))
+        return Mode::Prisma;
+    return Mode::System;
+}
+
+ThemeManager::Mode ThemeManager::resolveInitialMode(const QString &cliFile,
+                                                    const QString &envFile,
+                                                    const QString &savedModeKey)
+{
+    if (!cliFile.isEmpty() || !envFile.isEmpty())
+        return Mode::Shell;
+    return modeFromKey(savedModeKey);
+}
+
+void ThemeManager::setMode(Mode mode)
+{
+    m_mode = mode;
+    if (mode == Mode::System) {
+        // Desligar a fonte anterior: sem watcher, sem debounce pendente e sem
+        // stylesheet; a paleta nativa vigente volta a valer.
+        if (!m_watcher.files().isEmpty())
+            m_watcher.removePaths(m_watcher.files());
+        if (!m_watcher.directories().isEmpty())
+            m_watcher.removePaths(m_watcher.directories());
+        m_debounce.stop();
+        applyDefault();
+    }
+}
+
+bool ThemeManager::eventFilter(QObject *obj, QEvent *event)
+{
+    if (obj == qApp && event->type() == QEvent::ApplicationPaletteChange
+        && m_mode == Mode::System) {
+        // Paleta nativa do ambiente mudou (KDE/GNOME): é ela que vale em System.
+        m_nativePalette = qApp->palette();
+    }
+    return QObject::eventFilter(obj, event);
 }
 
 void ThemeManager::setThemeFile(const QString &path)
@@ -109,7 +166,7 @@ void ThemeManager::reload()
 
 void ThemeManager::applyDefault()
 {
-    qApp->setPalette(m_basePalette);
+    qApp->setPalette(m_nativePalette);
     qApp->setStyleSheet(QString());
     m_applied = false;
     emit themeApplied(false);

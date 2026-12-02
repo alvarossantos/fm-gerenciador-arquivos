@@ -17,6 +17,12 @@ class ThemeManagerTest : public QObject
 private slots:
     void initTestCase();
     void init();
+    void modeDefaultsToSystem();
+    void resolveInitialModePrefersCliOverEnv();
+    void resolveInitialModeForcesShellOnCliOrEnv();
+    void resolveInitialModeReadsSavedKey();
+    void initialModeMigratesLegacyShellFile();
+    void modeKeyRoundTrip();
     void validJsonAppliesPalette();
     void invalidJsonKeepsLastPalette();
     void invalidReloadDoesNotEmitDefault();
@@ -44,6 +50,63 @@ void ThemeManagerTest::init()
 {
     qApp->setPalette(m_basePalette);
     qApp->setStyleSheet(QString());
+}
+
+void ThemeManagerTest::modeDefaultsToSystem()
+{
+    ThemeManager theme;
+    QCOMPARE(theme.mode(), ThemeManager::Mode::System);
+}
+
+void ThemeManagerTest::resolveInitialModePrefersCliOverEnv()
+{
+    QCOMPARE(ThemeManager::resolveInitialMode(QStringLiteral("/cli.json"),
+                                              QStringLiteral("/env.json"),
+                                              QStringLiteral("prisma")),
+             ThemeManager::Mode::Shell);
+}
+
+void ThemeManagerTest::resolveInitialModeForcesShellOnCliOrEnv()
+{
+    QCOMPARE(ThemeManager::resolveInitialMode(QString(), QStringLiteral("/env.json"),
+                                              QStringLiteral("system")),
+             ThemeManager::Mode::Shell);
+    QCOMPARE(ThemeManager::resolveInitialMode(QStringLiteral("/cli.json"), QString(),
+                                              QStringLiteral("prisma")),
+             ThemeManager::Mode::Shell);
+}
+
+void ThemeManagerTest::resolveInitialModeReadsSavedKey()
+{
+    QCOMPARE(ThemeManager::resolveInitialMode(QString(), QString(),
+                                              QStringLiteral("prisma")),
+             ThemeManager::Mode::Prisma);
+    QCOMPARE(ThemeManager::resolveInitialMode(QString(), QString(), QString()),
+             ThemeManager::Mode::System);
+}
+
+void ThemeManagerTest::initialModeMigratesLegacyShellFile()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QSettings s(dir.filePath(QStringLiteral("fm.conf")), QSettings::NativeFormat);
+    s.setValue(QStringLiteral("theme/file"), QStringLiteral("/tmp/paleta.json"));
+    QVERIFY(!s.contains(QStringLiteral("theme/mode")));
+    QCOMPARE(ThemeManager::resolveInitialMode(QString(), QString(),
+                                              QStringLiteral("shell")),
+             ThemeManager::Mode::Shell);
+}
+
+void ThemeManagerTest::modeKeyRoundTrip()
+{
+    QCOMPARE(ThemeManager::modeFromKey(ThemeManager::modeKey(ThemeManager::Mode::System)),
+             ThemeManager::Mode::System);
+    QCOMPARE(ThemeManager::modeFromKey(ThemeManager::modeKey(ThemeManager::Mode::Shell)),
+             ThemeManager::Mode::Shell);
+    QCOMPARE(ThemeManager::modeFromKey(ThemeManager::modeKey(ThemeManager::Mode::Prisma)),
+             ThemeManager::Mode::Prisma);
+    QCOMPARE(ThemeManager::modeFromKey(QStringLiteral("inexistente")),
+             ThemeManager::Mode::System);
 }
 
 void ThemeManagerTest::validJsonAppliesPalette()
