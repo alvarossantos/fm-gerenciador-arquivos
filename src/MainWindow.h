@@ -8,6 +8,7 @@
 #include "UiPreferences.h"
 
 class FileTab;
+class ThemeManager;
 class QAction;
 class QActionGroup;
 class QHBoxLayout;
@@ -27,6 +28,7 @@ public:
     void applyUiPreferences(const UiPreferences &prefs);
     UiPreferences uiPreferences() const;
     void setThemeFile(const QString &path) { m_themeFile = path; }
+    void setThemeManager(ThemeManager *manager) { m_themeManager = manager; }
     FavoritesModel *favorites() { return &m_favorites; }
     RecentesModel *recentesModel() { return m_recentes.model(); }
 
@@ -86,6 +88,7 @@ private:
     QMenu *m_showAllTabsMenu = nullptr;
     UiPreferences m_ui;
     QString m_themeFile;
+    ThemeManager *m_themeManager = nullptr;
     OperationsManager m_operations;
     FavoritesModel m_favorites;
     RecentesManager m_recentes;
