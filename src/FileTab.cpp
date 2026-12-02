@@ -1887,8 +1887,8 @@ void FileTab::appendFavoriteActions(QMenu *menu, QListWidgetItem *item)
 bool FileTab::eventFilter(QObject *obj, QEvent *event)
 {
     if (obj == m_recentesList && event->type() == QEvent::PaletteChange) {
-        // Atualiza só a cor dos itens indisponíveis, preservando seleção e
-        // posição de rolagem (não reconstrói a lista).
+        // Atualiza só a cor dos itens indisponíveis: não reconstrói a lista,
+        // preservando seleção e posição de rolagem.
         const QColor disabledColor = m_recentesList->palette().color(QPalette::Disabled, QPalette::Text);
         for (int i = 0; i < m_recentesList->count(); ++i) {
             QListWidgetItem *it = m_recentesList->item(i);

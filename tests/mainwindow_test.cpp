@@ -4284,38 +4284,8 @@ void MainWindowTest::recentesTruncatedAtTwoEightyPixels()
     }
     QVERIFY(unavailableColor.isValid());
 
-    // Troca a paleta com a página aberta e confirma que a cor acompanha a mudança
-    // sem navegar ou recarregar: o eventFilter atualiza só a cor dos indisponíveis,
-    // preservando seleção e posição de rolagem.
-    list->setCurrentRow(1); // seleciona o segundo item (fileB, disponível)
-    const QString selectedBefore = list->currentItem()->data(Qt::UserRole).toString();
-    const int scrollBefore = list->verticalScrollBar()->value();
-
-    QPalette newPalette = list->palette();
-    const QColor newDisabledColor = QColor("#123456");
-    newPalette.setColor(QPalette::Disabled, QPalette::Text, newDisabledColor);
-    list->setPalette(newPalette);
-    QApplication::processEvents(); // entrega o PaletteChange ao eventFilter
-
-    // A cor do item indisponível deve acompanhar a nova paleta
-    for (int i = 0; i < list->count(); ++i) {
-        if (list->item(i)->data(Qt::UserRole).toString() == QDir::cleanPath(fileA)) {
-            QCOMPARE(list->item(i)->foreground().color(), newDisabledColor);
-        }
-    }
-
-    // A seleção e a posição de rolagem devem ser preservadas
-    QCOMPARE(list->currentItem()->data(Qt::UserRole).toString(), selectedBefore);
-    QCOMPARE(list->verticalScrollBar()->value(), scrollBefore);
-
-    // Rodapé "Limpar histórico…" permanece visível com a lista efetivamente rolando.
-    auto *clear = tab->findChild<QPushButton *>(QStringLiteral("clearRecentesButton"));
-    QVERIFY(clear);
-    QVERIFY(clear->isVisible());
-    QVERIFY(clear->isEnabled());
-
-    // Força rolagem adicionando muitas entradas
-    for (int i = 0; i < 20; ++i) {
+    // Preenche a lista com muitas entradas para forçar rolagem real
+    for (int i = 0; i < 50; ++i) {
         const QString extra = dir.filePath(QStringLiteral("extra-%1.txt").arg(i));
         QFile f(extra);
         QVERIFY(f.open(QIODevice::WriteOnly));
@@ -4325,7 +4295,46 @@ void MainWindowTest::recentesTruncatedAtTwoEightyPixels()
     }
     QTRY_VERIFY_WITH_TIMEOUT(list->count() > 10, 5000);
 
-    // O rodapé deve continuar visível mesmo com a lista rolável
+    // Garante que há rolagem real disponível
+    QApplication::processEvents();
+    QVERIFY2(list->verticalScrollBar()->maximum() > 0,
+             qPrintable(QStringLiteral("sem rolagem: max=%1, count=%2, viewport=%3")
+                            .arg(list->verticalScrollBar()->maximum())
+                            .arg(list->count())
+                            .arg(list->viewport()->height())));
+
+    // Seleciona primeiro: setCurrentRow() faz o QListWidget rolar até o item.
+    list->setCurrentRow(1);
+    const QString selectedBefore = list->currentItem()->data(Qt::UserRole).toString();
+
+    // Depois rola até uma posição maior que zero (rolagem real)
+    list->verticalScrollBar()->setValue(list->verticalScrollBar()->maximum() / 2);
+    QApplication::processEvents(); // processa eventos pendentes de model->add
+    const int scrollBefore = list->verticalScrollBar()->value();
+    QVERIFY(scrollBefore > 0);
+
+    // Troca a paleta com a página aberta: o eventFilter atualiza só a cor dos
+    // indisponíveis, preservando seleção e posição de rolagem.
+    QPalette newPalette = list->palette();
+    const QColor newDisabledColor = QColor("#123456");
+    newPalette.setColor(QPalette::Disabled, QPalette::Text, newDisabledColor);
+    list->setPalette(newPalette);
+    QTest::qWait(50); // aguarda o PaletteChange e o QTimer::singleShot do eventFilter
+
+    // A cor do item indisponível deve acompanhar a nova paleta
+    for (int i = 0; i < list->count(); ++i) {
+        if (list->item(i)->data(Qt::UserRole).toString() == QDir::cleanPath(fileA)) {
+            QCOMPARE(list->item(i)->foreground().color(), newDisabledColor);
+        }
+    }
+
+    // A seleção e a posição de rolagem real devem ser preservadas
+    QCOMPARE(list->currentItem()->data(Qt::UserRole).toString(), selectedBefore);
+    QCOMPARE(list->verticalScrollBar()->value(), scrollBefore);
+
+    // Rodapé "Limpar histórico…" permanece visível com a lista rolável
+    auto *clear = tab->findChild<QPushButton *>(QStringLiteral("clearRecentesButton"));
+    QVERIFY(clear);
     QVERIFY(clear->isVisible());
     QVERIFY(clear->isEnabled());
 }
