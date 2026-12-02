@@ -1493,6 +1493,7 @@ void FileTab::rebuildRecentes()
             font.setStrikeOut(true);
             it->setFont(font);
             it->setForeground(QColor("#f49287"));
+            it->setText(QStringLiteral("%1 (%2)").arg(displayName, tr("indisponível")));
         }
     }
 
@@ -2144,7 +2145,7 @@ void FileTab::openWithDesktop(const QString &desktop, const QString &path)
         return;
     }
     launchProgram(QStringLiteral("gio"), QStringList{QStringLiteral("launch"), desktop, path},
-                  QString(), true, path);
+                  QString(), false, path);
 }
 
 void FileTab::launchProgram(const QString &program, const QStringList &args, const QString &cwd,

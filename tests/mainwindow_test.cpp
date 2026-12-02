@@ -4107,37 +4107,63 @@ void MainWindowTest::recentesExecutableChooserLaunchAndCancel()
     QVERIFY(model);
     QCOMPARE(model->count(), 0);
 
-    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
-    QVERIFY(places);
-    QVERIFY(tab->goTo(FileTab::RecentesRoute));
+    // Sem aplicativos registrados: só "Escolher executável…" aparece.
+    setMimeQueryForTests({});
+    const auto resetMime = qScopeGuard([] { clearMimeQueryForTestsForTests(); });
 
-    auto *list = tab->findChild<QListWidget *>(QStringLiteral("recentesList"));
-    QVERIFY(list);
+    auto *view = tab->findChild<QTreeView *>();
+    QVERIFY(view);
+    QTRY_VERIFY_WITH_TIMEOUT(view->model()->rowCount(view->rootIndex()) > 0, 3000);
+    const QModelIndex row = findRowNamed(view, QFileInfo(file).fileName());
+    QVERIFY(row.isValid());
 
     const auto resetHooks = qScopeGuard([] {
         setExecutableChooserForTests({});
-        setGioLaunchHookForTests({});
+        setLaunchHookForTests({});
+        setContextMenuHookForTests({});
     });
 
-    // Cancelamento do seletor de executável: não registra nada.
-    // O gioLaunchHook retorna 1 (falha) para simular que nenhum lançamento
-    // acontece quando o usuário cancela o seletor.
+    const auto openChooser = [&] {
+        setContextMenuHookForTests([&](QMenu *menu, const QStringList &) {
+            QAction *openWith = menuAction(menu, QStringLiteral("Abrir com…"));
+            QVERIFY(openWith && openWith->menu());
+            QAction *chooser = menuAction(openWith->menu(), QStringLiteral("Escolher executável…"));
+            QVERIFY(chooser);
+            chooser->trigger();
+            QTimer::singleShot(0, [] { closePopups(); });
+        });
+        const QPoint vp = view->visualRect(row.siblingAtColumn(0)).center();
+        QContextMenuEvent ev(QContextMenuEvent::Mouse, vp, view->viewport()->mapToGlobal(vp));
+        QApplication::sendEvent(view->viewport(), &ev);
+        QApplication::processEvents();
+    };
+
+    // Cancelamento do seletor de executável: não chama o lançador.
+    bool launcherCalled = false;
+    setLaunchHookForTests([&launcherCalled](const QString &, const QStringList &, const QString &) {
+        launcherCalled = true;
+        return false;
+    });
     setExecutableChooserForTests([]() { return QString(); });
-    setGioLaunchHookForTests([](const QStringList &) { return 1; });
-    tab->openWithDesktop(QStringLiteral("app.desktop"), file);
+    openChooser();
     QTest::qWait(150);
+    QVERIFY(!launcherCalled);
     QCOMPARE(model->count(), 0);
 
     // Lançamento com falha: não registra.
     setExecutableChooserForTests([]() { return QStringLiteral("/bin/false"); });
-    setGioLaunchHookForTests([](const QStringList &) { return 1; });
-    tab->openWithDesktop(QStringLiteral("app.desktop"), file);
+    setLaunchHookForTests([](const QString &, const QStringList &, const QString &) {
+        return false;
+    });
+    openChooser();
     QTest::qWait(150);
     QCOMPARE(model->count(), 0);
 
-    // Lançamento com sucesso: registra.
-    setGioLaunchHookForTests([](const QStringList &) { return 0; });
-    tab->openWithDesktop(QStringLiteral("app.desktop"), file);
+    // startDetached() aceito: registra.
+    setLaunchHookForTests([](const QString &, const QStringList &, const QString &) {
+        return true;
+    });
+    openChooser();
     QTRY_COMPARE_WITH_TIMEOUT(model->count(), 1, 5000);
     QCOMPARE(model->items().first().path, QDir::cleanPath(file));
 }
@@ -4213,21 +4239,51 @@ void MainWindowTest::recentesTruncatedAtTwoEightyPixels()
     for (const QString &text : texts)
         QVERIFY2(text.contains(QStringLiteral("relatorio.pdf")), qPrintable(text));
 
-    // Item indisponível: tachado e com destaque da paleta ativa.
+    // Verifica que o texto visível após truncamento ainda é distinguível.
+    // O QListWidget elide com ElideRight; o texto completo está no item,
+    // mas o que aparece na tela é o que importa para o usuário.
+    const QFontMetrics fm(list->font());
+    const int availableWidth = list->viewport()->width() - 40; // margem para ícone e scrollbar
+    for (int i = 0; i < list->count(); ++i) {
+        const QString elided = fm.elidedText(list->item(i)->text(), Qt::ElideRight, availableWidth);
+        QVERIFY2(!elided.isEmpty(), qPrintable(QStringLiteral("item %1 vazio após elidir").arg(i)));
+        // O texto elidido deve conter pelo menos parte do nome do arquivo
+        QVERIFY2(elided.contains(QStringLiteral("relatorio")) || elided.contains(QStringLiteral("pasta")),
+                 qPrintable(QStringLiteral("elidido: %1").arg(elided)));
+    }
+
+    // Item indisponível: texto "indisponível", tachado e cor da paleta ativa.
     QVERIFY(QFile::remove(fileA));
     QVERIFY(tab->goTo(dir.path()));
     QVERIFY(tab->goTo(FileTab::RecentesRoute));
     QCOMPARE(list->count(), 2);
     for (int i = 0; i < list->count(); ++i) {
         if (list->item(i)->data(Qt::UserRole).toString() == QDir::cleanPath(fileA)) {
+            QVERIFY(list->item(i)->text().contains(QStringLiteral("indisponível")));
             QVERIFY(list->item(i)->font().strikeOut());
+            // Cor da paleta ativa: o foreground usa a cor definida no item
             QCOMPARE(list->item(i)->foreground().color().name(), QStringLiteral("#f49287"));
         }
     }
 
-    // Rodapé "Limpar histórico…" permanece visível com a lista rolável.
+    // Rodapé "Limpar histórico…" permanece visível com a lista efetivamente rolando.
     auto *clear = tab->findChild<QPushButton *>(QStringLiteral("clearRecentesButton"));
     QVERIFY(clear);
+    QVERIFY(clear->isVisible());
+    QVERIFY(clear->isEnabled());
+
+    // Força rolagem adicionando muitas entradas
+    for (int i = 0; i < 20; ++i) {
+        const QString extra = dir.filePath(QStringLiteral("extra-%1.txt").arg(i));
+        QFile f(extra);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("x");
+        f.close();
+        model->add(extra);
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(list->count() > 10, 5000);
+
+    // O rodapé deve continuar visível mesmo com a lista rolável
     QVERIFY(clear->isVisible());
     QVERIFY(clear->isEnabled());
 }
