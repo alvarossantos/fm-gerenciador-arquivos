@@ -4239,17 +4239,30 @@ void MainWindowTest::recentesTruncatedAtTwoEightyPixels()
     for (const QString &text : texts)
         QVERIFY2(text.contains(QStringLiteral("relatorio.pdf")), qPrintable(text));
 
-    // Verifica que o texto visível após truncamento ainda é distinguível.
-    // O QListWidget elide com ElideRight; o texto completo está no item,
-    // mas o que aparece na tela é o que importa para o usuário.
+    // Verifica que o texto elidido (o que a interface realmente desenha)
+    // exibe partes diferentes das pastas para os dois relatorio.pdf.
+    // A lista usa ElideMiddle, que mantém início (nome) e fim (pasta) visíveis.
     const QFontMetrics fm(list->font());
     const int availableWidth = list->viewport()->width() - 40; // margem para ícone e scrollbar
+    QStringList elidedTexts;
     for (int i = 0; i < list->count(); ++i) {
-        const QString elided = fm.elidedText(list->item(i)->text(), Qt::ElideRight, availableWidth);
+        const QString elided = fm.elidedText(list->item(i)->text(), Qt::ElideMiddle, availableWidth);
         QVERIFY2(!elided.isEmpty(), qPrintable(QStringLiteral("item %1 vazio após elidir").arg(i)));
-        // O texto elidido deve conter pelo menos parte do nome do arquivo
-        QVERIFY2(elided.contains(QStringLiteral("relatorio")) || elided.contains(QStringLiteral("pasta")),
-                 qPrintable(QStringLiteral("elidido: %1").arg(elided)));
+        elidedTexts << elided;
+    }
+    // Os dois textos elididos devem ser diferentes (pastas diferentes visíveis)
+    QVERIFY2(elidedTexts.at(0) != elidedTexts.at(1),
+             qPrintable(QStringLiteral("elididos idênticos: %1 == %2")
+                            .arg(elidedTexts.at(0), elidedTexts.at(1))));
+    // Cada elidido deve conter parte do nome do arquivo e da pasta
+    // (ElideMiddle corta o meio, então "relatorio" pode virar "relato" e
+    // "pasta-a" pode virar "asta-a", mas as partes visíveis devem diferir)
+    for (int i = 0; i < elidedTexts.size(); ++i) {
+        const QString elided = elidedTexts.at(i);
+        QVERIFY2(elided.contains(QStringLiteral("relat")) || elided.contains(QStringLiteral("relatorio")),
+                 qPrintable(QStringLiteral("elidido sem início do nome: %1").arg(elided)));
+        QVERIFY2(elided.contains(QStringLiteral("asta")) || elided.contains(QStringLiteral("pasta")),
+                 qPrintable(QStringLiteral("elidido sem parte da pasta: %1").arg(elided)));
     }
 
     // Item indisponível: texto "indisponível", tachado e cor da paleta ativa.
@@ -4257,12 +4270,29 @@ void MainWindowTest::recentesTruncatedAtTwoEightyPixels()
     QVERIFY(tab->goTo(dir.path()));
     QVERIFY(tab->goTo(FileTab::RecentesRoute));
     QCOMPARE(list->count(), 2);
+    QColor unavailableColor;
     for (int i = 0; i < list->count(); ++i) {
         if (list->item(i)->data(Qt::UserRole).toString() == QDir::cleanPath(fileA)) {
             QVERIFY(list->item(i)->text().contains(QStringLiteral("indisponível")));
             QVERIFY(list->item(i)->font().strikeOut());
-            // Cor da paleta ativa: o foreground usa a cor definida no item
-            QCOMPARE(list->item(i)->foreground().color().name(), QStringLiteral("#f49287"));
+            unavailableColor = list->item(i)->foreground().color();
+            // A cor deve ser derivada da paleta ativa (texto desabilitado)
+            QCOMPARE(unavailableColor,
+                     list->palette().color(QPalette::Disabled, QPalette::Text));
+        }
+    }
+    QVERIFY(unavailableColor.isValid());
+
+    // Troca a paleta com a página aberta e confirma que a cor acompanha a mudança.
+    QPalette newPalette = list->palette();
+    const QColor newDisabledColor = QColor("#123456");
+    newPalette.setColor(QPalette::Disabled, QPalette::Text, newDisabledColor);
+    list->setPalette(newPalette);
+    tab->goTo(dir.path());
+    tab->goTo(FileTab::RecentesRoute); // força rebuild com a nova paleta
+    for (int i = 0; i < list->count(); ++i) {
+        if (list->item(i)->data(Qt::UserRole).toString() == QDir::cleanPath(fileA)) {
+            QCOMPARE(list->item(i)->foreground().color(), newDisabledColor);
         }
     }
 

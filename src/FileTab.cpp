@@ -756,6 +756,9 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
 
     m_recentesList = new QListWidget(m_recentesPage);
     m_recentesList->setObjectName(QStringLiteral("recentesList"));
+    // ElideMiddle mantém o início (nome) e o fim (pasta) visíveis após truncamento,
+    // permitindo distinguir entradas com o mesmo nome em pastas diferentes.
+    m_recentesList->setTextElideMode(Qt::ElideMiddle);
     recentesLayout->addWidget(m_recentesList, 1);
 
     m_clearRecentesButton = new QPushButton(tr("Limpar histórico…"), m_recentesPage);
@@ -1492,7 +1495,8 @@ void FileTab::rebuildRecentes()
             QFont font = it->font();
             font.setStrikeOut(true);
             it->setFont(font);
-            it->setForeground(QColor("#f49287"));
+            // Cor derivada da paleta ativa: texto desabilitado
+            it->setForeground(m_recentesList->palette().color(QPalette::Disabled, QPalette::Text));
             it->setText(QStringLiteral("%1 (%2)").arg(displayName, tr("indisponível")));
         }
     }
