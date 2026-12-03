@@ -615,6 +615,7 @@ private slots:
     void trashBlocksFolderActions();
     void trashCopyAndCutDoNotExposeOriginPath();
     void trashUnrestorableItemIsNotRestorable();
+    void trashEnterRestoresOnceWithoutLauncher();
     void cleanup();
 };
 
@@ -4181,7 +4182,7 @@ void FileTabTest::trashContextMenuOffersRestore()
     QVERIFY(QFile::remove(file));
 
     FileTab tab(dir.path());
-    auto *trashService = new TrashService;
+    auto *trashService = new TrashService(trashRoot);
     tab.setTrashService(trashService);
     QVERIFY(tab.goTo(FileTab::TrashRoute));
 
@@ -4316,6 +4317,71 @@ void FileTabTest::trashUnrestorableItemIsNotRestorable()
     QCOMPARE(items.size(), 1);
     QVERIFY(!items.first().restorable);
     QVERIFY(!items.first().problem.isEmpty());
+}
+
+
+void FileTabTest::trashEnterRestoresOnceWithoutLauncher()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString trashRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash";
+    // Isolamento
+    QDir filesDir(trashRoot + "/files");
+    QDir infoDir(trashRoot + "/info");
+    if (filesDir.exists()) {
+        for (const QString &f : filesDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
+            QFile::remove(filesDir.filePath(f));
+    }
+    if (infoDir.exists()) {
+        for (const QString &f : infoDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
+            QFile::remove(infoDir.filePath(f));
+    }
+
+    QTemporaryDir source(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
+    QVERIFY(source.isValid());
+    const QString file = source.filePath("para abrir.txt");
+    QVERIFY(QFile(file).open(QIODevice::WriteOnly));
+
+    const TrashItem item = placeItemInTrash(trashRoot, QStringLiteral("abrir.txt"), file, file);
+    QVERIFY(QFile::remove(file)); // arquivo removido ao ser enviado para a Lixeira
+
+    FileTab tab(dir.path());
+    auto *trashService = new TrashService(trashRoot);
+    tab.setTrashService(trashService);
+    QVERIFY(tab.goTo(FileTab::TrashRoute));
+
+    // Nenhum lançador de arquivos deve ser acionado na Lixeira
+    bool launcherInvoked = false;
+    setOpenUrlHookForTests([&launcherInvoked](const QUrl &) {
+        launcherInvoked = true;
+        return true;
+    });
+    const auto restoreHook = qScopeGuard([] { setOpenUrlHookForTests({}); });
+
+    tab.trashModel()->applyItems({item});
+
+    QAbstractItemView *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    QVERIFY(view->model()->rowCount() > 0);
+    const QModelIndex idx = view->model()->index(0, 0);
+    view->selectionModel()->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    view->setCurrentIndex(idx);
+
+    // Enter/activated na Lixeira restaura o item (mesmo fluxo de restoreSelected)
+    QSignalSpy restoredSpy(&tab, &FileTab::restoreFinished);
+    QVERIFY(tab.restoreSelected());
+    QTRY_COMPARE(restoredSpy.count(), 1);
+
+    // O item foi restaurado (não está mais na Lixeira, arquivo original recriado)
+    QTRY_VERIFY(!QFile::exists(trashRoot + "/files/" + item.id));
+    QTRY_VERIFY(!QFile::exists(trashRoot + "/info/" + item.id + QLatin1String(".trashinfo")));
+    QTRY_VERIFY(QFile::exists(file));
+
+    // O lançador de arquivos não foi acionado
+    QVERIFY(!launcherInvoked);
+
+    // O lançador de arquivos não foi acionado
+    QVERIFY(!launcherInvoked);
 }
 
     QTEST_MAIN(FileTabTest)

@@ -921,9 +921,16 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     lay->addWidget(split);
 
     // ----- sinais -----
+    // Enter/activated: abre o item em pastas normais, restaura na Lixeira.
     auto activate = [this](const QModelIndex &idx) {
-        if (idx.isValid())
+        if (!idx.isValid())
+            return;
+        if (isTrash()) {
+            // Na Lixeira, activated só restaura (nunca chama o lançador).
+            restoreSelected();
+        } else {
             openPath(pathOf(idx));
+        }
     };
     connect(m_tree, &QTreeView::activated, this, activate);
     connect(m_icons, &QListView::activated, this, activate);
