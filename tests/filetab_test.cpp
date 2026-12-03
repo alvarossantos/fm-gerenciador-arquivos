@@ -80,6 +80,8 @@ static void writeTrashinfo(const QString &root, const QString &id, const QString
 #include <QPointer>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QSemaphore>
+#include <QThreadPool>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QStyleOptionViewItem>
@@ -4194,8 +4196,36 @@ void FileTabTest::trashContextMenuOffersRestore()
     view->selectionModel()->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
     view->setCurrentIndex(idx);
 
+    // Segura a fila de workers para observar a janela enquanto a restauração está pendente.
+    QThreadPool *pool = QThreadPool::globalInstance();
+    pool->waitForDone();
+    const int previousMaxThreads = pool->maxThreadCount();
+    pool->setMaxThreadCount(1);
+    const auto restorePool = qScopeGuard([pool, previousMaxThreads] {
+        pool->waitForDone();
+        pool->setMaxThreadCount(previousMaxThreads);
+    });
+    QSemaphore blockerStarted;
+    QSemaphore releaseBlocker;
+    pool->start([&] {
+        blockerStarted.release();
+        releaseBlocker.acquire();
+    });
+    blockerStarted.acquire();
+
     // Restaura via método público (mesmo fluxo da ação Restaurar do menu)
+    QSignalSpy restoredSpy(&tab, &FileTab::restoreFinished);
     QVERIFY(tab.restoreSelected());
+    bool uiProcessedEvent = false;
+    bool restoreWasPendingDuringEvent = false;
+    QTimer::singleShot(0, &tab, [&] {
+        uiProcessedEvent = true;
+        restoreWasPendingDuringEvent = QFile::exists(trashRoot + "/files/" + item.id);
+        releaseBlocker.release();
+    });
+    QTRY_VERIFY(uiProcessedEvent);
+    QVERIFY(restoreWasPendingDuringEvent);
+    QTRY_COMPARE(restoredSpy.count(), 1);
 
     QVERIFY(!QFile::exists(trashRoot + "/files/" + item.id));
     QVERIFY(!QFile::exists(trashRoot + "/info/" + item.id + QLatin1String(".trashinfo")));

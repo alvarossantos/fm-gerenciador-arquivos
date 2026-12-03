@@ -12,6 +12,7 @@
 
 #include "FileOperations.h"
 #include "UiPreferences.h"
+#include "TrashService.h"
 
 class FavoritesModel;
 class RecentesModel;
@@ -143,12 +144,14 @@ signals:
     void openInNewTab(const QString &path);
     void customizeRequested();
     void operationRequested(const FileOps::Request &request);
+    void restoreFinished(bool restored);
 
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override;
     bool blockHomeAction();
 
 private slots:
+    void handleRestoreFinished(const TrashItem &item, RestoreStatus status, const QString &detail);
     void rebuildPlaces();
     void rebuildHome();
     void rebuildRecentes();

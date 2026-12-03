@@ -12,7 +12,7 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDebug>
-#include <future>
+#include <QThreadPool>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -2446,35 +2446,48 @@ bool FileTab::restoreSelected()
         return false;
     }
 
-    // Restauração fora da thread da interface: renameat2 pode travar a UI
-    // em arquivos grandes. O future.get() preserva a API síncrona para os testes.
-    RestoreStatus status = RestoreStatus::Failed;
-    QString detail;
-    auto future = std::async(std::launch::async, [this, item, &detail] {
-        return m_trashService->restore(item, &detail);
+    QPointer<FileTab> guard(this);
+    TrashService *service = m_trashService;
+    QThreadPool::globalInstance()->start([guard, service, item] {
+        QString detail;
+        const RestoreStatus status = service->restore(item, &detail);
+        if (!guard)
+            return;
+        QMetaObject::invokeMethod(guard, [guard, item, status, detail] {
+            if (guard)
+                guard->handleRestoreFinished(item, status, detail);
+        }, Qt::QueuedConnection);
     });
-    status = future.get();
+    return true;
+}
 
+void FileTab::handleRestoreFinished(const TrashItem &item, RestoreStatus status,
+                                    const QString &detail)
+{
     switch (status) {
     case RestoreStatus::Ok:
         emit statusMessage(tr("Restaurado em %1").arg(item.originPath));
         m_trashModel->refresh();
-        return true;
+        emit restoreFinished(true);
+        return;
     case RestoreStatus::MetadataCleanupFailed:
         emit statusMessage(tr("Restaurado, mas não foi possível limpar o metadado"));
         m_trashModel->refresh();
-        return true;
+        emit restoreFinished(true);
+        return;
     case RestoreStatus::Occupied:
         emit statusMessage(tr("Não é possível restaurar: destino ocupado (%1)").arg(detail));
-        return false;
+        emit restoreFinished(false);
+        return;
     case RestoreStatus::MissingMetadata:
         emit statusMessage(tr("Não é possível restaurar: %1").arg(detail));
-        return false;
+        emit restoreFinished(false);
+        return;
     case RestoreStatus::Failed:
         emit statusMessage(tr("Não é possível restaurar: %1").arg(detail));
-        return false;
+        emit restoreFinished(false);
+        return;
     }
-    return false;
 }
 
 void FileTab::renameCurrent(const QString &path)
