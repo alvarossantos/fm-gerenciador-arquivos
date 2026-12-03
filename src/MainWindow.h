@@ -58,7 +58,7 @@ private:
     static std::function<QString()> &shellFileDialogHook();
     static std::function<QString()> &prismaImportHook();
     void applyThemeMode(ThemeModePref mode, const QString &prismaId,
-                        const QString &prismaImportFile);
+                        const QString &prismaImportFile, bool persist = true);
     FileTab *currentTab() const;
     FileTab *addTab(const QString &path);
     void closeTab(int index);
@@ -107,6 +107,9 @@ private:
     QMenu *m_viewMenu = nullptr;
     QMenu *m_showAllTabsMenu = nullptr;
     UiPreferences m_ui;
+    // Modo efetivo da sessão; difere de m_ui.themeMode quando --theme-file /
+    // FM_THEME_FILE força Shell sem sobrescrever o modo salvo.
+    ThemeModePref m_themeMode = ThemeModePref::System;
     QString m_themeFile;
     ThemeManager *m_themeManager = nullptr;
     OperationsManager m_operations;

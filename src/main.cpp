@@ -46,15 +46,21 @@ int main(int argc, char *argv[])
                               : !envFile.isEmpty() ? envFile
                               : s.value(QStringLiteral("theme/file")).toString();
 
+    const ThemeManager::Mode initialMode = ThemeManager::resolveInitialMode(
+        cliFile, envFile, s.value(QStringLiteral("theme/mode")).toString());
     ThemeManager theme;
-    theme.setMode(ThemeManager::resolveInitialMode(
-        cliFile, envFile, s.value(QStringLiteral("theme/mode")).toString()));
-    if (!shellFile.isEmpty())
+    theme.setMode(initialMode);
+    // Só a fonte shell é ativada quando o modo efetivo é Shell. Ativar por ter
+    // um theme/file salvo sobrescreveria System/Prisma escolhidos no menu.
+    if (initialMode == ThemeManager::Mode::Shell && !shellFile.isEmpty())
         theme.setShellFile(shellFile);
 
     const QStringList args = parser.positionalArguments();
     MainWindow w(args.isEmpty() ? QDir::homePath() : args.first());
-    w.setThemeFile(shellFile);
+    // setThemeFile marca o modo Shell na janela (não persiste): CLI/env valem
+    // nesta execução sem gravar por cima do modo salvo.
+    if (initialMode == ThemeManager::Mode::Shell)
+        w.setThemeFile(shellFile);
     w.setThemeManager(&theme);
     QObject::connect(&w, &MainWindow::newWindowRequested, &w, [](const QStringList &args) {
         QProcess::startDetached(QCoreApplication::applicationFilePath(), args);

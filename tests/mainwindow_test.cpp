@@ -35,6 +35,7 @@
 #include <QPoint>
 #include <QPointer>
 #include <QScopeGuard>
+#include <QProcess>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QScrollBar>
@@ -557,6 +558,9 @@ private slots:
     void prismaCatalogActionsApplyPalette();
     void prismaImportPersistsAndApplies();
     void modeSwitchClearsInheritedShellEnv();
+    void themeShellActionAvailableWithoutSavedFile();
+    void cliThemeFileDoesNotOverwriteSavedMode();
+    void interfacePresetKeepsThemeMode();
     void recentesSelectionAndScrollSurviveThemeModeSwitch();
     void recentesExecutableChooserLaunchAndCancel();
     void recentesCopyShortcutCopiesPath();
@@ -4236,6 +4240,97 @@ void MainWindowTest::modeSwitchClearsInheritedShellEnv()
     menuAction(menu, QStringLiteral("Seguir o sistema"))->trigger();
     QApplication::processEvents();
     QVERIFY(qgetenv("FM_THEME_FILE").isEmpty());
+
+    // Lançamento efetivo: o ambiente herdado pelo filho não pode reativar o
+    // JSON mesmo sem --theme-file nos argumentos.
+    QProcess child;
+    child.start(QStringLiteral("sh"), {QStringLiteral("-c"),
+                                       QStringLiteral("printf '%s' \"${FM_THEME_FILE:-}\"")});
+    QVERIFY(child.waitForFinished(5000));
+    QCOMPARE(QString::fromUtf8(child.readAllStandardOutput()), QString());
+}
+
+void MainWindowTest::themeShellActionAvailableWithoutSavedFile()
+{
+    TempConfig config;
+    MainWindow w(QDir::homePath());
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    QVERIFY(menu);
+    QAction *shell = menuAction(menu, QStringLiteral("Seguir tema da shell"));
+    QVERIFY(shell);
+    QVERIFY2(shell->isEnabled(),
+             "Seguir tema da shell abre o seletor e não pode ficar desabilitado sem arquivo salvo");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("paleta.json"));
+    { QFile f(file); QVERIFY(f.open(QIODevice::WriteOnly));
+      f.write("{\"surface\":\"#112233\",\"primary\":\"#445566\"}"); }
+    QString chosen = file;
+    MainWindow::setShellFileDialogHookForTests([&chosen] { return chosen; });
+    const auto reset = qScopeGuard([] { MainWindow::setShellFileDialogHookForTests({}); });
+    shell->trigger();
+    QApplication::processEvents();
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#112233")));
+}
+
+void MainWindowTest::cliThemeFileDoesNotOverwriteSavedMode()
+{
+    // --theme-file força Shell nesta execução, mas o modo salvo (System) não
+    // pode ser sobrescrito pela aplicação inicial.
+    TempConfig config;
+    {
+        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+        s.setValue(QStringLiteral("theme/mode"), QStringLiteral("system"));
+    }
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("paleta.json"));
+    { QFile f(file); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("{}"); }
+
+    ThemeManager manager;
+    MainWindow w(QDir::homePath());
+    w.setThemeFile(file);
+    w.setThemeManager(&manager);
+    QCOMPARE(manager.mode(), ThemeManager::Mode::Shell);
+    QCOMPARE(QSettings(QStringLiteral("fm"), QStringLiteral("fm"))
+                 .value(QStringLiteral("theme/mode")).toString(),
+             QStringLiteral("system"));
+
+    QSignalSpy spy(&w, &MainWindow::newWindowRequested);
+    findAction(&w, QStringLiteral("Nova janela"))->trigger();
+    QCOMPARE(spy.count(), 1);
+    QVERIFY(spy.at(0).at(0).toStringList().contains(QStringLiteral("--theme-file")));
+
+    // Mexer em preferências de interface na sessão forçada também não pode
+    // gravar Shell por cima do modo salvo.
+    findAction(&w, QStringLiteral("Compacta"))->trigger();
+    QApplication::processEvents();
+    QCOMPARE(QSettings(QStringLiteral("fm"), QStringLiteral("fm"))
+                 .value(QStringLiteral("theme/mode")).toString(),
+             QStringLiteral("system"));
+    QCOMPARE(manager.mode(), ThemeManager::Mode::Shell);
+}
+
+void MainWindowTest::interfacePresetKeepsThemeMode()
+{
+    // Trocar o preset de interface não pode zerar a escolha de tema.
+    TempConfig config;
+    MainWindow w(QDir::homePath());
+    w.show();
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    menuAction(menu, QStringLiteral("Nord"))->trigger();
+    QApplication::processEvents();
+    QCOMPARE(QSettings(QStringLiteral("fm"), QStringLiteral("fm"))
+                 .value(QStringLiteral("theme/mode")).toString(),
+             QStringLiteral("prisma"));
+
+    findAction(&w, QStringLiteral("Compacta"))->trigger();
+    QApplication::processEvents();
+    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+    QCOMPARE(s.value(QStringLiteral("theme/mode")).toString(), QStringLiteral("prisma"));
+    QCOMPARE(s.value(QStringLiteral("theme/prismaPalette")).toString(), QStringLiteral("nord"));
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#2e3440")));
 }
 
 void MainWindowTest::recentesSelectionAndScrollSurviveThemeModeSwitch()
@@ -4265,7 +4360,7 @@ void MainWindowTest::recentesSelectionAndScrollSurviveThemeModeSwitch()
     QVERIFY(scrollBefore > 0);
 
     auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
-    menuAction(menu, QStringLiteral("Seguir tema da shell"))->trigger();
+    menuAction(menu, QStringLiteral("Nord"))->trigger();
     QApplication::processEvents();
     QCOMPARE(list->currentItem()->data(Qt::UserRole).toString(), selectedBefore);
     QCOMPARE(list->verticalScrollBar()->value(), scrollBefore);

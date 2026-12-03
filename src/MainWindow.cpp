@@ -217,7 +217,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
         QStringList args{path};
         // Só repassar a fonte shell quando o modo Shell estiver ativo; trocar
         // para System/Prisma não pode reativar a fonte anterior na nova janela.
-        if (m_ui.themeMode == ThemeModePref::Shell && !m_themeFile.isEmpty())
+        if (m_themeMode == ThemeModePref::Shell && !m_themeFile.isEmpty())
             args << QStringLiteral("--theme-file") << m_themeFile;
         emit newWindowRequested(args);
     });
@@ -276,7 +276,6 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
         s.setValue(QStringLiteral("theme/file"), chosen);
         applyThemeMode(ThemeModePref::Shell, QString(), QString());
     });
-    m_themeShellAct->setEnabled(!m_themeFile.isEmpty());
 
     m_themeMenu->addSeparator();
     for (const PrismaPaletteInfo &info : ThemeManager::prismaCatalog()) {
@@ -444,7 +443,14 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
         addTab(t ? t->currentDirectory() : QDir::homePath());
     });
 
-    auto choosePreset = [this](UiPreset preset) { applyUiPreferences(defaultUiPreferences(preset)); };
+    auto choosePreset = [this](UiPreset preset) {
+        UiPreferences prefs = defaultUiPreferences(preset);
+        // O preset só mexe na interface; as escolhas de tema são preservadas.
+        prefs.themeMode = m_ui.themeMode;
+        prefs.prismaPalette = m_ui.prismaPalette;
+        prefs.prismaImportFile = m_ui.prismaImportFile;
+        applyUiPreferences(prefs);
+    };
     connect(m_presetCompactAct, &QAction::triggered, this,
             [choosePreset] { choosePreset(UiPreset::Compact); });
     connect(m_presetBalancedAct, &QAction::triggered, this,
@@ -457,6 +463,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     });
 
     m_ui = loadUiPreferences(s);
+    m_themeMode = m_ui.themeMode;
     addTab(startPath);
     applyUiPreferences(m_ui);
     // O tema inicial é aplicado por setThemeManager() (após o main resolver o
@@ -650,19 +657,22 @@ void MainWindow::applyUiPreferences(const UiPreferences &prefs)
 void MainWindow::setThemeFile(const QString &path)
 {
     m_themeFile = path;
-    m_themeShellAct->setEnabled(!path.isEmpty());
     // Configurar a fonte shell também seleciona o modo Shell (espelha o
-    // ThemeManager); quem chama está pedindo essa fonte.
-    m_ui.themeMode = ThemeModePref::Shell;
-    if (m_themeManager && !path.isEmpty())
-        m_themeManager->setShellFile(path);
+    // ThemeManager); quem chama está pedindo essa fonte. Na aplicação inicial
+    // (main.cpp) isto não grava em QSettings — ver setThemeManager.
+    if (!path.isEmpty()) {
+        m_themeMode = ThemeModePref::Shell;
+        if (m_themeManager)
+            m_themeManager->setShellFile(path);
+    }
 }
 
 void MainWindow::setThemeManager(ThemeManager *manager)
 {
     m_themeManager = manager;
     if (m_themeManager)
-        applyThemeMode(m_ui.themeMode, m_ui.prismaPalette, m_ui.prismaImportFile);
+        applyThemeMode(m_themeMode, m_ui.prismaPalette, m_ui.prismaImportFile,
+                       /*persist=*/false);
 }
 
 UiPreferences MainWindow::uiPreferences() const
@@ -683,7 +693,7 @@ std::function<QString()> &MainWindow::prismaImportHook()
 }
 
 void MainWindow::applyThemeMode(ThemeModePref mode, const QString &prismaId,
-                                const QString &prismaImportFile)
+                                const QString &prismaImportFile, bool persist)
 {
     // Sem manager injetado (main.cpp), o menu precisa funcionar de todo modo.
     if (!m_themeManager)
@@ -695,17 +705,21 @@ void MainWindow::applyThemeMode(ThemeModePref mode, const QString &prismaId,
     if (mode != ThemeModePref::Shell)
         qunsetenv("FM_THEME_FILE");
 
-    m_ui.themeMode = mode;
-    m_ui.prismaPalette = prismaId;
-    m_ui.prismaImportFile = prismaImportFile;
-    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
-    saveUiPreferences(s, m_ui);
+    m_themeMode = mode;
+    // A aplicação inicial (setThemeManager) não grava: CLI/env valem nesta
+    // execução sem sobrescrever o modo salvo.
+    if (persist) {
+        m_ui.themeMode = mode;
+        m_ui.prismaPalette = prismaId;
+        m_ui.prismaImportFile = prismaImportFile;
+        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+        saveUiPreferences(s, m_ui);
+    }
 
     const QSignalBlocker blockSystem(m_themeSystemAct);
     const QSignalBlocker blockShell(m_themeShellAct);
     m_themeSystemAct->setChecked(mode == ThemeModePref::System);
     m_themeShellAct->setChecked(mode == ThemeModePref::Shell);
-    m_themeShellAct->setEnabled(!m_themeFile.isEmpty());
     for (QAction *a : m_themeMenu->actions()) {
         if (!a->objectName().startsWith(QStringLiteral("themePrisma")))
             continue;

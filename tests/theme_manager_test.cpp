@@ -24,6 +24,7 @@ private slots:
     void initialModeMigratesLegacyShellFile();
     void modeKeyRoundTrip();
     void systemModeRestoresNativePaletteAndClearsStyleSheet();
+    void nativePaletteFollowsExternalChangesWhileApplied();
     void systemModeIgnoresShellFileChanges();
     void switchingBackToSystemStopsWatcher();
     void prismaCatalogListsExpectedIds();
@@ -130,6 +131,22 @@ void ThemeManagerTest::systemModeRestoresNativePaletteAndClearsStyleSheet()
     QCOMPARE(qApp->palette(), theme.nativePalette());
     QCOMPARE(qApp->palette().color(QPalette::Window), m_defaultWindow);
     QCOMPARE(theme.mode(), ThemeManager::Mode::System);
+}
+
+void ThemeManagerTest::nativePaletteFollowsExternalChangesWhileApplied()
+{
+    ThemeManager theme;
+    theme.setPrismaPalette(QStringLiteral(":/theme/nord.json"));
+    QPalette external = m_basePalette;
+    external.setColor(QPalette::Window, QColor(QStringLiteral("#123456")));
+    // Sistema troca a paleta com o app já retematizado. A referência nativa
+    // precisa acompanhar, senão voltar para System restauraria a paleta velha.
+    qApp->setPalette(external);
+    QCOMPARE(theme.nativePalette().color(QPalette::Window),
+             QColor(QStringLiteral("#123456")));
+
+    theme.setMode(ThemeManager::Mode::System);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#123456")));
 }
 
 void ThemeManagerTest::systemModeIgnoresShellFileChanges()

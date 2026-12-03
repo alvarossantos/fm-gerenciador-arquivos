@@ -60,5 +60,7 @@ private:
     QTimer m_debounce;
     QPalette m_basePalette;
     QPalette m_nativePalette;
+    QPalette m_appliedPalette;
+    bool m_applying = false;
     bool m_applied = false;
 };

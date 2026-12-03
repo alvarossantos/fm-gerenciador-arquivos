@@ -140,11 +140,12 @@ void ThemeManager::setMode(Mode mode)
 
 bool ThemeManager::eventFilter(QObject *obj, QEvent *event)
 {
-    if (obj == qApp && event->type() == QEvent::ApplicationPaletteChange
-        && m_mode == Mode::System) {
-        // Paleta nativa do ambiente mudou (KDE/GNOME): é ela que vale em System.
+    // Paleta nativa vigente: vale para System e é o que System restaura. Em
+    // qualquer modo, uma mudança externa (KDE/GNOME) atualiza a referência;
+    // as mudanças provocadas pelo próprio manager (m_applying) são ignoradas.
+    if (obj == qApp && event->type() == QEvent::ApplicationPaletteChange && !m_applying
+        && qApp->palette() != m_appliedPalette)
         m_nativePalette = qApp->palette();
-    }
     return QObject::eventFilter(obj, event);
 }
 
@@ -198,8 +199,16 @@ void ThemeManager::reload()
 
 void ThemeManager::applyDefault()
 {
-    qApp->setPalette(m_nativePalette);
+    m_appliedPalette = m_nativePalette;
+    m_applying = true;
+    // Limpar o stylesheet antes de repor a paleta: a remoção do stylesheet
+    // reajusta a paleta do app e, se viesse depois, sobreporia a nativa.
     qApp->setStyleSheet(QString());
+    qApp->setPalette(m_nativePalette);
+    // O estilo pode resolver papéis ao aplicar a paleta; o que vale como
+    // nativa é a paleta efetiva, não a cópia pré-resolução.
+    m_nativePalette = qApp->palette();
+    m_applying = false;
     m_applied = false;
     emit themeApplied(false);
 }
@@ -281,8 +290,13 @@ void ThemeManager::applyShellColors(const QHash<QString, QColor> &c)
         .arg(p.color(QPalette::HighlightedText).name())
         .arg(p.color(QPalette::Disabled, QPalette::Text).name(QColor::HexArgb));
 
-    qApp->setPalette(p);
+    m_appliedPalette = p;
+    m_applying = true;
+    // Stylesheet primeiro, paleta depois: o stylesheet reajusta a paleta, e a
+    // paleta aplicada por último é a que deve valer.
     qApp->setStyleSheet(qss);
+    qApp->setPalette(p);
+    m_applying = false;
     m_applied = true;
     emit themeApplied(true);
 }
