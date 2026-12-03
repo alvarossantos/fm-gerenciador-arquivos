@@ -1,5 +1,6 @@
 #include "TrashModel.h"
 
+#include <QPointer>
 #include <QThreadPool>
 #include <QTimer>
 
@@ -128,23 +129,26 @@ void TrashModel::refresh()
     m_error = false;
     m_errorMessage.clear();
 
-    QThreadPool::globalInstance()->start([this, service = m_service, generation] {
+    QPointer<TrashModel> guard(this);
+    QThreadPool::globalInstance()->start([guard, service = m_service, generation] {
         QString error;
         QVector<TrashItem> items = service->list(&error);
 
-        QMetaObject::invokeMethod(this, [this, items, error, generation] {
-            if (generation != m_generation)
+        QMetaObject::invokeMethod(guard, [guard, items, error, generation] {
+            if (!guard)
+                return; // modelo destruído antes da entrega
+            if (generation != guard->m_generation)
                 return; // resultado obsoleto, descartar
 
             if (!error.isEmpty()) {
-                m_error = true;
-                m_errorMessage = error;
-                emit errorOccurred(error);
+                guard->m_error = true;
+                guard->m_errorMessage = error;
+                emit guard->errorOccurred(error);
                 return;
             }
 
-            applyItems(std::move(items));
-            emit refreshed(m_items.size());
+            guard->applyItems(std::move(items));
+            emit guard->refreshed(guard->m_items.size());
         }, Qt::QueuedConnection);
     });
 }

@@ -12,6 +12,7 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDebug>
+#include <future>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -2428,8 +2429,15 @@ bool FileTab::restoreSelected()
         return false;
     }
 
+    // Restauração fora da thread da interface: renameat2 pode travar a UI
+    // em arquivos grandes. O future.get() preserva a API síncrona para os testes.
+    RestoreStatus status = RestoreStatus::Failed;
     QString detail;
-    const RestoreStatus status = m_trashService->restore(item, &detail);
+    auto future = std::async(std::launch::async, [this, item, &detail] {
+        return m_trashService->restore(item, &detail);
+    });
+    status = future.get();
+
     switch (status) {
     case RestoreStatus::Ok:
         emit statusMessage(tr("Restaurado em %1").arg(item.originPath));
