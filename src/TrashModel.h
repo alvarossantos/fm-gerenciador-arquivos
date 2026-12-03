@@ -35,6 +35,7 @@ public:
     TrashItem itemAt(int row) const;
 
     void setService(TrashService *service);
+    bool hasService() const { return m_service != nullptr; }
     void refresh();
     void applyItems(QVector<TrashItem> items);
     bool hasError() const { return m_error; }

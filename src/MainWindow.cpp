@@ -422,6 +422,7 @@ FileTab *MainWindow::addTab(const QString &path)
     tab->setFavorites(&m_favorites);
     tab->setRecentesModel(m_recentes.model());
     tab->setRecentesManager(&m_recentes);
+    tab->setTrashService(&m_trashService);
     tab->setOperationsEnabled(true);
     connect(tab, &FileTab::operationRequested, this,
             [this](const FileOps::Request &request) {

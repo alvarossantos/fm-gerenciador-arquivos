@@ -19,6 +19,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include "TrashService.h"
+#include "TrashModel.h"
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QItemSelectionModel>
@@ -557,6 +558,7 @@ private slots:
     void recentesTruncatedAtTwoEightyPixels();
     void trashRouteShowsTitleAndDisablesUp();
     void trashPlaceInSidebar();
+    void trashLoadsWithoutManualServiceInjection();
 };
 
 void MainWindowTest::shortcutActionsHaveReadableLabels()
@@ -4381,6 +4383,19 @@ void MainWindowTest::trashPlaceInSidebar()
         }
     }
     QVERIFY(foundTrash);
+}
+
+void MainWindowTest::trashLoadsWithoutManualServiceInjection()
+{
+    MainWindow w(QDir::homePath());
+    w.show();
+    QApplication::processEvents();
+
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    // Nenhuma injeção manual: o serviço vem do próprio MainWindow.
+    QVERIFY(tab->trashModel() != nullptr);
+    QVERIFY(tab->trashModel()->hasService());
 }
 
 QTEST_MAIN(MainWindowTest)
