@@ -96,17 +96,6 @@ TrashInfo readTrashinfo(const QString &trashinfoPath)
     return info;
 }
 
-// Verifica se o caminho (já decodificado) contém componentes ".." que escapem da raiz.
-bool hasEscapeDotDot(const QString &path)
-{
-    const QStringList parts = path.split(QLatin1Char('/'), Qt::SkipEmptyParts);
-    for (const QString &part : parts) {
-        if (part == QLatin1String(".."))
-            return true;
-    }
-    return false;
-}
-
 } // namespace
 
 QString TrashService::defaultTrashRoot()
@@ -131,16 +120,17 @@ QVector<TrashItem> TrashService::list(QString *error) const
     if (!filesDir.exists())
         return out;
 
-    const QStringList files = filesDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden);
+    const QStringList files = filesDir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
     const QDir infoDir(m_root + "/info");
 
     for (const QString &id : files) {
         const QString trashedPath = filesDir.filePath(id);
-        const QString trashinfoPath = infoDir.filePath(id + QLatin1String(".trashinfo"));
-
-        // .trashinfo sem arquivo correspondente é ignorado
-        if (!QFile::exists(trashedPath))
+        const QFileInfo trashedInfo(trashedPath);
+        // Só arquivos, diretórios e links simbólicos são itens válidos da lixeira.
+        if (!trashedInfo.isFile() && !trashedInfo.isDir() && !trashedInfo.isSymLink())
             continue;
+
+        const QString trashinfoPath = infoDir.filePath(id + QLatin1String(".trashinfo"));
 
         TrashItem item;
         item.id = id;
@@ -163,21 +153,25 @@ QVector<TrashItem> TrashService::list(QString *error) const
         item.originDir = fi.dir().absolutePath();
         item.deletedAt = info.deletionDate;
 
-        // Caminhos relativos são resolvidos a partir do diretório da lixeira pessoal;
-        // componentes ".." são recusados.
+        // Caminhos relativos são resolvidos a partir do diretório que contém a
+        // lixeira pessoal (pai de Trash/), nunca dentro de Trash/.
         if (!QFileInfo(item.originPath).isAbsolute()) {
-            const QString resolved = QDir(m_root).absoluteFilePath(item.originPath);
-            if (hasEscapeDotDot(item.originPath)) {
-                item.restorable = false;
-                item.problem = QStringLiteral("Caminho de origem inválido");
-                out.append(item);
-                continue;
-            }
-            item.originPath = resolved;
-            item.originDir = QFileInfo(resolved).dir().absolutePath();
-        } else if (hasEscapeDotDot(item.originPath)) {
+            QDir parentDir(m_root);
+            parentDir.cdUp();
+            const QString resolved = parentDir.absoluteFilePath(item.originPath);
+            const QString normalized = QDir::cleanPath(resolved);
+            item.originPath = normalized;
+            item.originDir = QFileInfo(normalized).dir().absolutePath();
+        } else {
+            const QString normalized = QDir::cleanPath(item.originPath);
+            item.originPath = normalized;
+            item.originDir = QFileInfo(normalized).dir().absolutePath();
+        }
+
+        // Data de exclusão inválida: item indisponível para restauração
+        if (!item.deletedAt.isValid()) {
             item.restorable = false;
-            item.problem = QStringLiteral("Caminho de origem inválido");
+            item.problem = QStringLiteral("Data de exclusão inválida");
             out.append(item);
             continue;
         }

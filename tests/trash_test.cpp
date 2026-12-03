@@ -29,6 +29,9 @@ private slots:
     void restoreRefusesMissingOriginDirectory();
     void restoreHandlesSymlink();
     void restoreRefusesNonexistentOriginDirectory();
+    void listIncludesDirectoriesAndSymlinks();
+    void listResolvesRelativePathFromTrashParent();
+    void listRejectsInvalidDeletionDate();
     void modelExposesThreeColumns();
     void modelSortsByDateDescendingByDefault();
 
@@ -84,11 +87,17 @@ void TrashTest::cleanup()
     QDir filesDir(m_trashRoot + "/files");
     QDir infoDir(m_trashRoot + "/info");
     if (filesDir.exists()) {
-        for (const QString &f : filesDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
-            QFile::remove(filesDir.filePath(f));
+        for (const QString &f : filesDir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden)) {
+            const QString path = filesDir.filePath(f);
+            QFileInfo fi(path);
+            if (fi.isDir())
+                QDir(path).removeRecursively();
+            else
+                QFile::remove(path);
+        }
     }
     if (infoDir.exists()) {
-        for (const QString &f : infoDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
+        for (const QString &f : infoDir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden))
             QFile::remove(infoDir.filePath(f));
     }
 }
@@ -167,7 +176,10 @@ void TrashTest::listDecodesPercentEncodedPath()
     QVERIFY(error.isEmpty());
     QCOMPARE(items.size(), 1);
     QCOMPARE(items.first().name, QStringLiteral("é.txt"));
-    QCOMPARE(items.first().originPath, m_trashRoot + QStringLiteral("/é.txt"));
+    // Caminho relativo resolvido a partir do diretório que contém Trash/
+    QDir parentDir(m_trashRoot);
+    parentDir.cdUp();
+    QCOMPARE(items.first().originPath, parentDir.absoluteFilePath(QStringLiteral("é.txt")));
     QVERIFY(items.first().restorable);
 }
 
@@ -275,6 +287,94 @@ void TrashTest::restoreRefusesNonexistentOriginDirectory()
     QVERIFY(!detail.isEmpty());
     QVERIFY(QFile::exists(m_trashRoot + "/files/" + item.id));
     QVERIFY(QFile::exists(m_trashRoot + "/info/" + item.id + QLatin1String(".trashinfo")));
+}
+
+void TrashTest::listIncludesDirectoriesAndSymlinks()
+{
+    QTemporaryDir source;
+    QVERIFY(source.isValid());
+    const QString dirPath = source.filePath("uma pasta");
+    QVERIFY(QDir().mkpath(dirPath));
+    const QString linkPath = source.filePath("um link.lnk");
+    QVERIFY(QFile::link(dirPath, linkPath));
+
+    const QString idDir = QStringLiteral("pasta.txt");
+    QDir filesDir(m_trashRoot + "/files");
+    filesDir.mkpath(".");
+    QVERIFY(filesDir.mkdir(idDir));
+    writeTrashinfo(m_trashRoot, idDir,
+                   QStringLiteral("[Trash Info]\nPath=%1\nDeletionDate=2026-01-01T00:00:00\n")
+                       .arg(QDir::cleanPath(dirPath)));
+
+    const QString idLink = QStringLiteral("link.txt");
+    QVERIFY(QFile::link(linkPath, filesDir.filePath(idLink)));
+    writeTrashinfo(m_trashRoot, idLink,
+                   QStringLiteral("[Trash Info]\nPath=%1\nDeletionDate=2026-01-01T00:00:00\n")
+                       .arg(QDir::cleanPath(linkPath)));
+
+    TrashService service(m_trashRoot);
+    QString error;
+    const QVector<TrashItem> items = service.list(&error);
+    QVERIFY(error.isEmpty());
+    QCOMPARE(items.size(), 2);
+
+    QSet<QString> names;
+    for (const TrashItem &item : items)
+        names.insert(item.name);
+    QVERIFY(names.contains(QStringLiteral("uma pasta")));
+    QVERIFY(names.contains(QStringLiteral("um link.lnk")));
+}
+
+void TrashTest::listResolvesRelativePathFromTrashParent()
+{
+    QTemporaryDir source;
+    QVERIFY(source.isValid());
+    const QString file = source.filePath("relativo.txt");
+    QVERIFY(QFile(file).open(QIODevice::WriteOnly));
+
+    const QString id = QStringLiteral("relativo.txt");
+    QDir filesDir(m_trashRoot + "/files");
+    filesDir.mkpath(".");
+    QVERIFY(QFile::copy(file, filesDir.filePath(id)));
+    // Caminho relativo: resolvido a partir do diretório que contém Trash/,
+    // não dentro de Trash/.
+    writeTrashinfo(m_trashRoot, id,
+                   QStringLiteral("[Trash Info]\nPath=../relativo.txt\nDeletionDate=2026-01-01T00:00:00\n"));
+
+    TrashService service(m_trashRoot);
+    QString error;
+    const QVector<TrashItem> items = service.list(&error);
+    QVERIFY(error.isEmpty());
+    QCOMPARE(items.size(), 1);
+    // Caminho relativo resolvido a partir do diretório que contém Trash/
+    QDir parentDir(m_trashRoot);
+    parentDir.cdUp();
+    QCOMPARE(items.first().originPath,
+             QDir::cleanPath(parentDir.absoluteFilePath(QStringLiteral("../relativo.txt"))));
+    QVERIFY(items.first().restorable);
+}
+
+void TrashTest::listRejectsInvalidDeletionDate()
+{
+    QTemporaryDir source;
+    QVERIFY(source.isValid());
+    const QString file = source.filePath("sem data.txt");
+    QVERIFY(QFile(file).open(QIODevice::WriteOnly));
+
+    const QString id = QStringLiteral("sem-data.txt");
+    QDir filesDir(m_trashRoot + "/files");
+    filesDir.mkpath(".");
+    QVERIFY(QFile::copy(file, filesDir.filePath(id)));
+    writeTrashinfo(m_trashRoot, id,
+                   QStringLiteral("[Trash Info]\nPath=sem-data.txt\nDeletionDate=não é uma data\n"));
+
+    TrashService service(m_trashRoot);
+    QString error;
+    const QVector<TrashItem> items = service.list(&error);
+    QVERIFY(error.isEmpty());
+    QCOMPARE(items.size(), 1);
+    QVERIFY(!items.first().restorable);
+    QVERIFY(!items.first().problem.isEmpty());
 }
 
 void TrashTest::modelExposesThreeColumns()
