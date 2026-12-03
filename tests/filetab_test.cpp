@@ -611,6 +611,7 @@ private slots:
     void enterAndExitTrashRouteRestoresProxyModel();
     void trashContextMenuOffersRestore();
     void trashBlocksFolderActions();
+    void trashCopyAndCutDoNotExposeOriginPath();
     void trashUnrestorableItemIsNotRestorable();
     void cleanup();
 };
@@ -4219,6 +4220,44 @@ void FileTabTest::trashBlocksFolderActions()
     QVERIFY(!tab.findChild<QShortcut *>(QStringLiteral("deleteShortcut"))->isEnabled());
     QVERIFY(!tab.findChild<QShortcut *>(QStringLiteral("shiftDeleteShortcut"))->isEnabled());
     QVERIFY(!tab.findChild<QShortcut *>(QStringLiteral("f2Shortcut"))->isEnabled());
+}
+
+void FileTabTest::trashCopyAndCutDoNotExposeOriginPath()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString root = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash";
+    const QString origin = dir.filePath(QStringLiteral("alvo.txt"));
+    QFile source(dir.filePath(QStringLiteral("fonte.txt")));
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    source.write("conteudo da lixeira");
+    source.close();
+    const QString id = QFileInfo(dir.path()).fileName();
+    const TrashItem item = placeItemInTrash(root, id, source.fileName(), origin);
+
+    FileTab tab(dir.path());
+    auto *service = new TrashService;
+    tab.setTrashService(service);
+    QVERIFY(tab.goTo(FileTab::TrashRoute));
+    tab.trashModel()->applyItems({item});
+    auto *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    const QModelIndex idx = view->model()->index(0, 0);
+    view->setCurrentIndex(idx);
+    view->selectionModel()->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    QCOMPARE(tab.selectedPaths(), QStringList{});
+
+    QFile occupied(origin);
+    QVERIFY(occupied.open(QIODevice::WriteOnly));
+    occupied.write("arquivo diferente");
+    occupied.close();
+    QTest::keyClick(view, Qt::Key_C, Qt::ControlModifier);
+    const QMimeData *copied = QApplication::clipboard()->mimeData();
+    QVERIFY(!copied || !copied->hasUrls());
+    QTest::keyClick(view, Qt::Key_X, Qt::ControlModifier);
+    QFile check(origin);
+    QVERIFY(check.open(QIODevice::ReadOnly));
+    QCOMPARE(check.readAll(), QByteArray("arquivo diferente"));
 }
 
 void FileTabTest::trashUnrestorableItemIsNotRestorable()

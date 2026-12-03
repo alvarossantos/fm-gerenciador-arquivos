@@ -939,13 +939,21 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
         return s;
     };
     sc(QKeySequence::Copy, [this] {
+        if (isTrash())
+            return;
         if (m_stack->currentWidget() == m_recentesPage)
             copyRecentPath();
         else
             copyToClipboard(false, selectedPaths());
     });
-    sc(QKeySequence::Cut, [this] { copyToClipboard(true, selectedPaths()); });
-    sc(QKeySequence::Paste, [this] { paste(); });
+    sc(QKeySequence::Cut, [this] {
+        if (!isTrash())
+            copyToClipboard(true, selectedPaths());
+    });
+    sc(QKeySequence::Paste, [this] {
+        if (!isTrash())
+            paste();
+    });
     m_deleteShortcut = sc(QKeySequence(Qt::Key_Delete),
                           [this] { trashSelected(selectedPaths()); });
     m_deleteShortcut->setObjectName(QStringLiteral("deleteShortcut"));
@@ -990,14 +998,13 @@ QString FileTab::pathOf(const QModelIndex &proxyIndex) const
 
 QStringList FileTab::selectedPaths() const
 {
+    if (isTrash())
+        return {};
     QStringList out;
     const auto sel = m_tree->selectionModel()->selectedIndexes();
     for (const QModelIndex &i : sel)
         if (i.column() == 0) {
-            if (isTrash())
-                out << m_trashModel->data(i, TrashModel::OriginRole).toString();
-            else
-                out << pathOf(i);
+            out << pathOf(i);
         }
     return out;
 }

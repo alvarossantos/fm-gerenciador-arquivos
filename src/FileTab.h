@@ -125,6 +125,7 @@ public:
     void setSort(int column, Qt::SortOrder order);
     void applySort();
     bool restoreSelected();
+    QStringList selectedPaths() const;
     void setPreviewVisible(bool visible);
     void setShowHidden(bool show);
     void setViewActions(QAction *list, QAction *grid, QAction *preview, QAction *hidden,
@@ -165,7 +166,6 @@ public:
 
 private:
     QAbstractItemView *currentView() const;
-    QStringList selectedPaths() const;
     QString pathOf(const QModelIndex &proxyIndex) const;
     void addViewMenu(QMenu *menu);
     void addOpenWithMenu(QMenu *menu, const QString &path);
