@@ -4439,9 +4439,24 @@ void FileTabTest::trashTwoRestoresConcurrently()
     view->setCurrentIndex(view->model()->index(1, 0));
     QVERIFY(tab.restoreSelected());
 
+    // Espia as mensagens de status da interface para confirmar que cada destino
+    // recebe exatamente sua própria mensagem, independente da ordem de conclusão.
+    QSignalSpy statusSpy(&tab, &FileTab::statusMessage);
+
     // Ambos devem completar: exatamente 2 emissões de restoreFinished
-    QSignalSpy spy(&tab, &FileTab::restoreFinished);
-    QTRY_COMPARE(spy.count(), 2);
+    QSignalSpy restoreSpy(&tab, &FileTab::restoreFinished);
+    QTRY_COMPARE(restoreSpy.count(), 2);
+
+    // Duas mensagens de status, uma para cada destino correto
+    QTRY_COMPARE(statusSpy.count() >= 2, true);
+    int count1 = 0, count2 = 0;
+    for (const auto &args : statusSpy) {
+        const QString msg = args.at(0).toString();
+        if (msg.contains(file1)) ++count1;
+        if (msg.contains(file2)) ++count2;
+    }
+    QCOMPARE(count1, 1);
+    QCOMPARE(count2, 1);
 
     // Ambos os arquivos devem estar nos destinos corretos
     QTRY_VERIFY(QFile::exists(file1));
@@ -4450,9 +4465,6 @@ void FileTabTest::trashTwoRestoresConcurrently()
     QTRY_VERIFY(!QFile::exists(trashRoot + "/files/" + item2.id));
     QTRY_VERIFY(!QFile::exists(trashRoot + "/info/" + item1.id + ".trashinfo"));
     QTRY_VERIFY(!QFile::exists(trashRoot + "/info/" + item2.id + ".trashinfo"));
-
-    // Duas mensagens de status (uma para cada destino)
-    QCOMPARE(spy.count(), 2);
 }
 
     QTEST_MAIN(FileTabTest)
