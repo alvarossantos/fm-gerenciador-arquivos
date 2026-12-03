@@ -956,12 +956,6 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
                       [this] { renameCurrent(pathOf(currentView()->currentIndex())); });
     m_f2Shortcut->setObjectName(QStringLiteral("f2Shortcut"));
 
-    // Enter restaura o item selecionado na Lixeira
-    auto *restoreShortcut = new QShortcut(QKeySequence(Qt::Key_Return), this,
-                                          [this] { if (isTrash()) restoreSelected(); });
-    restoreShortcut->setContext(Qt::WidgetWithChildrenShortcut);
-    restoreShortcut->setObjectName(QStringLiteral("restoreShortcut"));
-
     m_realPath = startPath == HomeRoute ? QDir::homePath() : QDir::cleanPath(startPath);
     goTo(startPath);
 }
@@ -999,8 +993,12 @@ QStringList FileTab::selectedPaths() const
     QStringList out;
     const auto sel = m_tree->selectionModel()->selectedIndexes();
     for (const QModelIndex &i : sel)
-        if (i.column() == 0)
-            out << pathOf(i);
+        if (i.column() == 0) {
+            if (isTrash())
+                out << m_trashModel->data(i, TrashModel::OriginRole).toString();
+            else
+                out << pathOf(i);
+        }
     return out;
 }
 
@@ -1069,6 +1067,13 @@ bool FileTab::goTo(const QString &path, bool addHistory)
     const bool recentes = path == RecentesRoute;
     const bool trash = path == TrashRoute;
     const bool virtualRoute = home || recentes || trash;
+
+    // Sai da Lixeira: desconecta o atalho Enter (apenas ativo na Lixeira).
+    if (m_path == TrashRoute && !trash) {
+        QObject::disconnect(m_trashTreeActivatedConnection);
+        QObject::disconnect(m_trashIconsActivatedConnection);
+    }
+
     if (!virtualRoute) {
         const QFileInfo fi(path);
         if (!fi.isDir()) {
@@ -1122,6 +1127,11 @@ bool FileTab::goTo(const QString &path, bool addHistory)
         m_icons->setRootIndex(QModelIndex());
         m_stack->setCurrentWidget(m_iconMode ? static_cast<QWidget *>(m_icons)
                                              : static_cast<QWidget *>(m_tree));
+        // Enter restaura o item selecionado, apenas na Lixeira.
+        m_trashTreeActivatedConnection = connect(m_tree, &QTreeView::activated, this,
+                                                 &FileTab::restoreSelected);
+        m_trashIconsActivatedConnection = connect(m_icons, &QListView::activated, this,
+                                                  &FileTab::restoreSelected);
     } else {
         m_proxySourceModel = m_proxy;
         m_tree->setModel(m_proxy);

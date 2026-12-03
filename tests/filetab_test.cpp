@@ -612,6 +612,7 @@ private slots:
     void trashContextMenuOffersRestore();
     void trashBlocksFolderActions();
     void trashUnrestorableItemIsNotRestorable();
+    void cleanup();
 };
 
 void FileTabTest::navigationBackForwardUp()
@@ -4104,6 +4105,28 @@ void FileTabTest::placesAddedFavoriteSurvivesReopen()
     auto *places2 = tab2.findChild<QListWidget *>(QStringLiteral("places"));
     QVERIFY(places2);
     QVERIFY2(findPlaceItem(places2, folder), "favorito adicionado não reapareceu na lateral");
+}
+
+void FileTabTest::cleanup()
+{
+    // Limpa a lixeira entre testes para isolamento
+    const QString trashRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash";
+    QDir filesDir(trashRoot + "/files");
+    QDir infoDir(trashRoot + "/info");
+    if (filesDir.exists()) {
+        for (const QString &f : filesDir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden)) {
+            const QString path = filesDir.filePath(f);
+            QFileInfo fi(path);
+            if (fi.isDir())
+                QDir(path).removeRecursively();
+            else
+                QFile::remove(path);
+        }
+    }
+    if (infoDir.exists()) {
+        for (const QString &f : infoDir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden))
+            QFile::remove(infoDir.filePath(f));
+    }
 }
 
 void FileTabTest::enterAndExitTrashRouteRestoresProxyModel()
