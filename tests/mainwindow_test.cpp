@@ -61,6 +61,7 @@
 #include "FileTab.h"
 #include "MainWindow.h"
 #include "OperationsManager.h"
+#include "PrismaIcons.h"
 #include "RecentesModel.h"
 #include "ThemeManager.h"
 #include "UiPreferences.h"
@@ -498,6 +499,7 @@ private slots:
     void zoomActionsApplyToAllTabs();
     void newTabInheritsCurrentZoom();
     void viewMenuSeparatesZoomFromGridLegends();
+    void prismaIconResourcesAreEmbedded();
     void shortcutActionsHaveReadableLabels();
     void viewModeSwitchesBothWaysFromToolbarAndContextMenu();
     void viewMenuSharesToolbarStateAcrossTabs();
@@ -1255,6 +1257,32 @@ void MainWindowTest::viewMenuSeparatesZoomFromGridLegends()
                                    QStringLiteral("---"), size->text(), date->text()};
     QVERIFY(labels.size() >= expectedTail.size());
     QCOMPARE(labels.mid(labels.size() - expectedTail.size()), expectedTail);
+}
+
+void MainWindowTest::prismaIconResourcesAreEmbedded()
+{
+    QVERIFY(QFile::exists(QStringLiteral(":/icons/back.svg")));
+
+    const QIcon icon = PrismaIcons::icon(QStringLiteral("back"));
+    QVERIFY(!icon.isNull());
+    const QPixmap pixmap = icon.pixmap(24, 24);
+    QVERIFY(!pixmap.isNull());
+
+    const QImage image = pixmap.toImage();
+    const QColor expected = QApplication::palette().color(QPalette::ButtonText);
+    bool tinted = false;
+    for (int y = 0; y < image.height() && !tinted; ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const QColor color = image.pixelColor(x, y);
+            if (color.alpha() > 200 && color.rgb() == expected.rgb()) {
+                tinted = true;
+                break;
+            }
+        }
+    }
+    QVERIFY(tinted);
+
+    QVERIFY(PrismaIcons::icon(QStringLiteral("nao-existe")).isNull());
 }
 
 void MainWindowTest::viewMenuSharesToolbarStateAcrossTabs()

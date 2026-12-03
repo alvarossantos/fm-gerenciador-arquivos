@@ -13,12 +13,14 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
 add_executable(fm
   resources/themes.qrc
+  resources/icons.qrc
   src/main.cpp
   src/MainWindow.cpp
   src/FileTab.cpp
   src/ThemeManager.cpp
   src/ThumbnailProxy.cpp
   src/UiPreferences.cpp
+  src/PrismaIcons.cpp
   src/PropertiesDialog.cpp
   src/FileOperations.cpp
   src/OperationsManager.cpp
@@ -71,7 +73,7 @@ if(BUILD_TESTING)
   target_link_libraries(filetab_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME filetab_test COMMAND filetab_test)
   set_tests_properties(filetab_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-  add_executable(mainwindow_test tests/mainwindow_test.cpp src/MainWindow.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThemeManager.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/FileOperations.cpp src/OperationsManager.cpp src/OperationsPanel.cpp src/RecentesManager.cpp src/RecentesWorker.cpp src/RecentesModel.cpp resources/themes.qrc)
+  add_executable(mainwindow_test tests/mainwindow_test.cpp src/MainWindow.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThemeManager.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/FileOperations.cpp src/OperationsManager.cpp src/OperationsPanel.cpp src/RecentesManager.cpp src/RecentesWorker.cpp src/RecentesModel.cpp resources/themes.qrc resources/icons.qrc src/PrismaIcons.cpp)
   target_include_directories(mainwindow_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(mainwindow_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME mainwindow_test COMMAND mainwindow_test)
