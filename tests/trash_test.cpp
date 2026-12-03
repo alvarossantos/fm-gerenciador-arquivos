@@ -9,6 +9,7 @@
 #include <QTemporaryDir>
 
 #include "TrashService.h"
+#include "TrashModel.h"
 
 class TrashTest : public QObject
 {
@@ -28,6 +29,8 @@ private slots:
     void restoreRefusesMissingOriginDirectory();
     void restoreHandlesSymlink();
     void restoreRefusesNonexistentOriginDirectory();
+    void modelExposesThreeColumns();
+    void modelSortsByDateDescendingByDefault();
 
 private:
     QString m_trashRoot;
@@ -272,6 +275,44 @@ void TrashTest::restoreRefusesNonexistentOriginDirectory()
     QVERIFY(!detail.isEmpty());
     QVERIFY(QFile::exists(m_trashRoot + "/files/" + item.id));
     QVERIFY(QFile::exists(m_trashRoot + "/info/" + item.id + QLatin1String(".trashinfo")));
+}
+
+void TrashTest::modelExposesThreeColumns()
+{
+    TrashModel model;
+    QCOMPARE(model.columnCount(), 3);
+    QCOMPARE(model.headerData(0, Qt::Horizontal, Qt::DisplayRole).toString(),
+             QStringLiteral("Nome"));
+    QCOMPARE(model.headerData(1, Qt::Horizontal, Qt::DisplayRole).toString(),
+             QStringLiteral("Origem"));
+    QCOMPARE(model.headerData(2, Qt::Horizontal, Qt::DisplayRole).toString(),
+             QStringLiteral("Data de exclusão"));
+}
+
+void TrashTest::modelSortsByDateDescendingByDefault()
+{
+    TrashModel model;
+
+    TrashItem newer;
+    newer.id = QStringLiteral("a");
+    newer.name = QStringLiteral("recente.txt");
+    newer.originPath = QStringLiteral("/origem/recente.txt");
+    newer.deletedAt = QDateTime::fromString(QStringLiteral("2026-12-03T10:00:00"),
+                                            QStringLiteral("yyyy-MM-ddThh:mm:ss"));
+
+    TrashItem older;
+    older.id = QStringLiteral("b");
+    older.name = QStringLiteral("antigo.txt");
+    older.originPath = QStringLiteral("/origem/antigo.txt");
+    older.deletedAt = QDateTime::fromString(QStringLiteral("2026-12-01T10:00:00"),
+                                            QStringLiteral("yyyy-MM-ddThh:mm:ss"));
+
+    model.applyItems({newer, older});
+    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(model.data(model.index(0, 0), TrashModel::NameRole).toString(),
+             QStringLiteral("recente.txt"));
+    QCOMPARE(model.data(model.index(1, 0), TrashModel::NameRole).toString(),
+             QStringLiteral("antigo.txt"));
 }
 
 int main(int argc, char *argv[])
