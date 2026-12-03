@@ -413,7 +413,7 @@ void MainWindowTest::prismaImportPersistsAndApplies()
 - [ ] **Step 2: Run test to verify it fails** → FAIL (menu/hooks não existem).
 - [ ] **Step 3: Implement** — `MainWindow`: membro `ThemeManager *m_themeManager = nullptr;`; `setThemeManager` instala e aplica o estado inicial (`m_ui.themeMode` vindo de `loadUiPreferences`; Shell → `m_themeFile`; Prisma → catálogo ou import); menu criado em `createMenus` (onde está `interfaceMenu`); trocas persistem via `saveUiPreferences` no mesmo `QSettings s("fm","fm")`; hooks estáticos para diálogo de arquivo. `Nova janela`: repassar `--theme-file` **somente se** modo ativo == Shell.
 - [ ] **Step 4: Run test to verify it passes** → PASS.
-- [ ] **Step 5: Commit** — `git commit -m "theme: menu Aparência → Tema com persistência e nova janela"` 
+- [ ] **Step 5: Commit** — `git commit -m "theme: menu Aparência → Tema com persistência e nova janela"`
 
 ### Task 7: Recentes sob troca de tema + README do formato
 

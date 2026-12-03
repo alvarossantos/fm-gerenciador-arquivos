@@ -23,6 +23,7 @@ class QResizeEvent;
 class QTabWidget;
 class QToolBar;
 class QToolButton;
+class QProcessEnvironment;
 
 #include <functional>
 #include <QString>
@@ -39,6 +40,9 @@ public:
     UiPreferences uiPreferences() const;
     void setThemeFile(const QString &path);
     void setThemeManager(ThemeManager *manager);
+    // Ambiente do processo filho de "Nova janela": a fonte shell vai nos
+    // argumentos, então a variável herdada não pode reativá-la.
+    static QProcessEnvironment newWindowEnvironment();
     static void setShellFileDialogHookForTests(std::function<QString()> hook) { shellFileDialogHook() = std::move(hook); }
     static void setPrismaImportHookForTests(std::function<QString()> hook) { prismaImportHook() = std::move(hook); }
     FavoritesModel *favorites() { return &m_favorites; }

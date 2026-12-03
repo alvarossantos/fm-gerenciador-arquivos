@@ -25,6 +25,8 @@ private slots:
     void modeKeyRoundTrip();
     void systemModeRestoresNativePaletteAndClearsStyleSheet();
     void nativePaletteFollowsExternalChangesWhileApplied();
+    void shellSourceSurvivesExternalPaletteChange();
+    void prismaSourceSurvivesExternalPaletteChange();
     void systemModeIgnoresShellFileChanges();
     void switchingBackToSystemStopsWatcher();
     void prismaCatalogListsExpectedIds();
@@ -147,6 +149,45 @@ void ThemeManagerTest::nativePaletteFollowsExternalChangesWhileApplied()
 
     theme.setMode(ThemeManager::Mode::System);
     QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#123456")));
+}
+
+void ThemeManagerTest::shellSourceSurvivesExternalPaletteChange()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("colors.json"));
+    writeDirect(path, QStringLiteral("{\"surface\":\"#112233\",\"primary\":\"#445566\"}"));
+    ThemeManager theme;
+    theme.setShellFile(path);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#112233")));
+
+    QPalette external = m_basePalette;
+    external.setColor(QPalette::Window, QColor(QStringLiteral("#abcdef")));
+    qApp->setPalette(external);
+
+    // A fonte escolhida continua valendo; a nativa nova fica guardada.
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#112233")));
+    QCOMPARE(theme.nativePalette().color(QPalette::Window), QColor(QStringLiteral("#abcdef")));
+
+    theme.setMode(ThemeManager::Mode::System);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#abcdef")));
+}
+
+void ThemeManagerTest::prismaSourceSurvivesExternalPaletteChange()
+{
+    ThemeManager theme;
+    theme.setPrismaPalette(QStringLiteral(":/theme/nord.json"));
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#2e3440")));
+
+    QPalette external = m_basePalette;
+    external.setColor(QPalette::Window, QColor(QStringLiteral("#abcdef")));
+    qApp->setPalette(external);
+
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#2e3440")));
+    QCOMPARE(theme.nativePalette().color(QPalette::Window), QColor(QStringLiteral("#abcdef")));
+
+    theme.setMode(ThemeManager::Mode::System);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#abcdef")));
 }
 
 void ThemeManagerTest::systemModeIgnoresShellFileChanges()

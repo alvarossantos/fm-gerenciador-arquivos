@@ -25,6 +25,7 @@
 #include <QMessageBox>
 #include <QPaintEvent>
 #include <QPoint>
+#include <QProcessEnvironment>
 #include <QResizeEvent>
 #include <QSettings>
 #include <QShortcut>
@@ -675,6 +676,15 @@ void MainWindow::setThemeManager(ThemeManager *manager)
                        /*persist=*/false);
 }
 
+QProcessEnvironment MainWindow::newWindowEnvironment()
+{
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    // O filho recebe a fonte por --theme-file quando Shell. Remover só aqui
+    // mantém o ambiente do processo atual (e invocações diretas de fm) intacto.
+    env.remove(QStringLiteral("FM_THEME_FILE"));
+    return env;
+}
+
 UiPreferences MainWindow::uiPreferences() const
 {
     return m_ui;
@@ -698,12 +708,6 @@ void MainWindow::applyThemeMode(ThemeModePref mode, const QString &prismaId,
     // Sem manager injetado (main.cpp), o menu precisa funcionar de todo modo.
     if (!m_themeManager)
         m_themeManager = new ThemeManager(this);
-
-    // O filho (Nova janela) herda o ambiente: FM_THEME_FILE reativaria o JSON
-    // herdado pelo main.cpp mesmo sem --theme-file. Ao sair do modo Shell, a
-    // variável herdada não pode mais valer para a próxima execução do filho.
-    if (mode != ThemeModePref::Shell)
-        qunsetenv("FM_THEME_FILE");
 
     m_themeMode = mode;
     // A aplicação inicial (setThemeManager) não grava: CLI/env valem nesta

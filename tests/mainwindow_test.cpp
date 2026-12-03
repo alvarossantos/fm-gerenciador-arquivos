@@ -557,7 +557,7 @@ private slots:
     void newWindowDoesNotReactivatePreviousSourceAfterModeSwitch();
     void prismaCatalogActionsApplyPalette();
     void prismaImportPersistsAndApplies();
-    void modeSwitchClearsInheritedShellEnv();
+    void newWindowEnvironmentDropsInheritedShellFile();
     void themeShellActionAvailableWithoutSavedFile();
     void cliThemeFileDoesNotOverwriteSavedMode();
     void interfacePresetKeepsThemeMode();
@@ -4204,11 +4204,11 @@ void MainWindowTest::prismaImportPersistsAndApplies()
     QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#101014")));
 }
 
-void MainWindowTest::modeSwitchClearsInheritedShellEnv()
+void MainWindowTest::newWindowEnvironmentDropsInheritedShellFile()
 {
-    // Processo original iniciado com FM_THEME_FILE (modo Shell forçado): o
-    // filho herda a variável mesmo sem --theme-file. Sair do modo Shell
-    // precisa limpá-la, ou a nova janela reativaria o JSON pelo main.cpp.
+    // Processo original iniciado com FM_THEME_FILE (modo Shell forçado): a
+    // janela filha não pode reativar o JSON herdado. O ambiente do processo
+    // atual fica intacto — só o filho recebe o ambiente preparado.
     TempConfig config;
     {
         QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
@@ -4239,11 +4239,11 @@ void MainWindowTest::modeSwitchClearsInheritedShellEnv()
 
     menuAction(menu, QStringLiteral("Seguir o sistema"))->trigger();
     QApplication::processEvents();
-    QVERIFY(qgetenv("FM_THEME_FILE").isEmpty());
+    QCOMPARE(qgetenv("FM_THEME_FILE"), QByteArray("/tmp/paleta-herdada.json"));
 
-    // Lançamento efetivo: o ambiente herdado pelo filho não pode reativar o
-    // JSON mesmo sem --theme-file nos argumentos.
+    // Caminho real do lançador de Nova janela: mesmo ambiente do helper.
     QProcess child;
+    child.setProcessEnvironment(MainWindow::newWindowEnvironment());
     child.start(QStringLiteral("sh"), {QStringLiteral("-c"),
                                        QStringLiteral("printf '%s' \"${FM_THEME_FILE:-}\"")});
     QVERIFY(child.waitForFinished(5000));

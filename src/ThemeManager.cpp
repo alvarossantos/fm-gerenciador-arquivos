@@ -140,12 +140,22 @@ void ThemeManager::setMode(Mode mode)
 
 bool ThemeManager::eventFilter(QObject *obj, QEvent *event)
 {
-    // Paleta nativa vigente: vale para System e é o que System restaura. Em
-    // qualquer modo, uma mudança externa (KDE/GNOME) atualiza a referência;
-    // as mudanças provocadas pelo próprio manager (m_applying) são ignoradas.
-    if (obj == qApp && event->type() == QEvent::ApplicationPaletteChange && !m_applying
-        && qApp->palette() != m_appliedPalette)
-        m_nativePalette = qApp->palette();
+    if (obj != qApp || event->type() != QEvent::ApplicationPaletteChange || m_applying)
+        return QObject::eventFilter(obj, event);
+    if (qApp->palette() == m_appliedPalette)
+        return QObject::eventFilter(obj, event);
+
+    // Mudança externa (KDE/GNOME): a paleta nativa nova fica guardada para
+    // quando o usuário voltar a System. Com Shell/Prisma ativos, a fonte
+    // escolhida continua valendo — reaplicar evita que a troca do sistema
+    // sobrescreva o tema selecionado.
+    m_nativePalette = qApp->palette();
+    if (m_mode != Mode::System && m_applied) {
+        m_applying = true;
+        qApp->setStyleSheet(m_appliedStyleSheet);
+        qApp->setPalette(m_appliedPalette);
+        m_applying = false;
+    }
     return QObject::eventFilter(obj, event);
 }
 
@@ -208,6 +218,7 @@ void ThemeManager::applyDefault()
     // O estilo pode resolver papéis ao aplicar a paleta; o que vale como
     // nativa é a paleta efetiva, não a cópia pré-resolução.
     m_nativePalette = qApp->palette();
+    m_appliedStyleSheet.clear();
     m_applying = false;
     m_applied = false;
     emit themeApplied(false);
@@ -290,6 +301,7 @@ void ThemeManager::applyShellColors(const QHash<QString, QColor> &c)
         .arg(p.color(QPalette::HighlightedText).name())
         .arg(p.color(QPalette::Disabled, QPalette::Text).name(QColor::HexArgb));
 
+    m_appliedStyleSheet = qss;
     m_appliedPalette = p;
     m_applying = true;
     // Stylesheet primeiro, paleta depois: o stylesheet reajusta a paleta, e a

@@ -61,6 +61,7 @@ private:
     QPalette m_basePalette;
     QPalette m_nativePalette;
     QPalette m_appliedPalette;
+    QString m_appliedStyleSheet;
     bool m_applying = false;
     bool m_applied = false;
 };

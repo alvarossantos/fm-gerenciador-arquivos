@@ -63,7 +63,11 @@ int main(int argc, char *argv[])
         w.setThemeFile(shellFile);
     w.setThemeManager(&theme);
     QObject::connect(&w, &MainWindow::newWindowRequested, &w, [](const QStringList &args) {
-        QProcess::startDetached(QCoreApplication::applicationFilePath(), args);
+        QProcess child;
+        child.setProgram(QCoreApplication::applicationFilePath());
+        child.setArguments(args);
+        child.setProcessEnvironment(MainWindow::newWindowEnvironment());
+        child.startDetached();
     });
     w.setBenchMode(parser.isSet(benchOpt));
     QObject::connect(&w, &MainWindow::firstPaint, &w, [&elapsed] {
