@@ -501,6 +501,7 @@ private slots:
     void viewMenuSeparatesZoomFromGridLegends();
     void prismaIconResourcesAreEmbedded();
     void toolbarIconsFollowThemePalette();
+    void menusUseRoundedPopupAttributes();
     void shortcutActionsHaveReadableLabels();
     void viewModeSwitchesBothWaysFromToolbarAndContextMenu();
     void viewMenuSharesToolbarStateAcrossTabs();
@@ -1324,6 +1325,22 @@ void MainWindowTest::toolbarIconsFollowThemePalette()
         }
     }
     QVERIFY(tinted);
+}
+
+void MainWindowTest::menusUseRoundedPopupAttributes()
+{
+    TempConfig config;
+    MainWindow w(QDir::homePath());
+    w.show();
+
+    for (const QString &name : {QStringLiteral("filesMenu"), QStringLiteral("viewMenu"),
+                                QStringLiteral("interfaceMenu"), QStringLiteral("appearanceMenu"),
+                                QStringLiteral("themeMenu"), QStringLiteral("showAllTabsMenu")}) {
+        auto *menu = w.findChild<QMenu *>(name);
+        QVERIFY2(menu, qPrintable(name));
+        QVERIFY2(menu->testAttribute(Qt::WA_TranslucentBackground), qPrintable(name));
+        QVERIFY2(menu->windowFlags().testFlag(Qt::FramelessWindowHint), qPrintable(name));
+    }
 }
 
 void MainWindowTest::viewMenuSharesToolbarStateAcrossTabs()

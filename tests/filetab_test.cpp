@@ -495,6 +495,7 @@ private slots:
     void newSubmenuGroupsAndContents();
     void newFromPersonalTemplate();
     void contextMenuTargetOnFirstRow();
+    void contextMenuUsesRoundedPopupAttributes();
     void contextMenuTargetOnDetailColumn();
     void contextMenuTargetOnIcons();
     void contextMenuPreservesMultiSelection();
@@ -859,6 +860,28 @@ void FileTabTest::contextMenuTargetOnFirstRow()
     const QModelIndex index = findRowNamed(view, QStringLiteral("alpha.txt"));
     QVERIFY(index.isValid());
     QCOMPARE(captureContextTargets(tab, view, index), QStringList{QDir(root).filePath("alpha.txt")});
+}
+
+void FileTabTest::contextMenuUsesRoundedPopupAttributes()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString root = contextTestRoot(dir);
+    FileTab tab(root);
+    tab.show();
+    auto *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    QTRY_VERIFY_WITH_TIMEOUT(view->model()->rowCount(view->rootIndex()) > 0, 3000);
+
+    bool checked = false;
+    setContextMenuHookForTests([&checked](QMenu *menu, const QStringList &) {
+        checked = menu->testAttribute(Qt::WA_TranslucentBackground)
+            && menu->windowFlags().testFlag(Qt::FramelessWindowHint);
+        QTimer::singleShot(0, [] { closePopups(); });
+    });
+    const auto reset = qScopeGuard([] { setContextMenuHookForTests({}); });
+    openContextMenu(view, QModelIndex());
+    QVERIFY(checked);
 }
 
 void FileTabTest::contextMenuTargetOnDetailColumn()

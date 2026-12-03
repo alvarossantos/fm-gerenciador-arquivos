@@ -285,7 +285,7 @@ void ThemeManager::applyShellColors(const QHash<QString, QColor> &c)
         "QToolButton:checked { background: %1; }"
         "QLineEdit { border: 1px solid %6; border-radius: 8px; padding: 4px 10px; background: %7; }"
         "QLineEdit:focus { border-color: %8; }"
-        "QMenu { background: %7; border: 1px solid %6; border-radius: 8px; padding: 4px; }"
+        "QMenu { background: %7; border: 1px solid %6; border-radius: 10px; padding: 4px; }"
         "QMenu::item { padding: 6px 22px; border-radius: 6px; }"
         "QMenu::item:selected { background: %1; color: %2; }"
         "QSplitter::handle { background: %6; }"

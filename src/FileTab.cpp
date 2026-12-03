@@ -2,6 +2,7 @@
 #include "FavoritesModel.h"
 #include "RecentesManager.h"
 #include "RecentesModel.h"
+#include "PrismaMenu.h"
 #include "PropertiesDialog.h"
 #include "ThumbnailProxy.h"
 
@@ -1813,6 +1814,7 @@ void FileTab::showContextMenu(const QPoint &pos)
 
     if (m_ui.preset == UiPreset::Compact)
         compactMenuSeparators(&menu);
+    PrismaMenu::apply(&menu);
     if (contextMenuHook)
         contextMenuHook(&menu, sel);
     menu.exec(v->viewport()->mapToGlobal(pos));
@@ -1825,6 +1827,7 @@ void FileTab::showPlacesContextMenu(const QPoint &pos, QListWidgetItem *target)
                                   [this] { addFavoriteViaDialog(); });
     add->setObjectName(QStringLiteral("favoriteAddAction"));
     appendFavoriteActions(&menu, target);
+    PrismaMenu::apply(&menu);
     if (placesMenuHook)
         placesMenuHook(&menu, target && target->data(FavoriteIndexRole).isValid()
                                   ? target->data(FavoriteIndexRole).toInt() : -1);

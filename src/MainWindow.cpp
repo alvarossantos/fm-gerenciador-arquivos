@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "PrismaIcons.h"
+#include "PrismaMenu.h"
 #include "FileTab.h"
 #include "ThemeManager.h"
 
@@ -340,6 +341,11 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_viewMenu->addSeparator();
     m_viewMenu->addAction(m_gridSizeAct);
     m_viewMenu->addAction(m_gridDateAct);
+
+    PrismaMenu::apply(m_filesMenu);
+    PrismaMenu::apply(m_viewMenu);
+    if (m_overflow && m_overflow->menu())
+        PrismaMenu::apply(m_overflow->menu());
 
     for (QAction *a : {m_back, m_forward, m_up, m_listAct, m_iconsAct, m_previewAct, m_hiddenAct,
                        m_zoomInAct, m_zoomOutAct, m_zoomResetAct, m_newTabAct, m_newWindowAct})
