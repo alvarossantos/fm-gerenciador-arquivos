@@ -7,6 +7,8 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QThreadPool>
+#include <QSignalSpy>
 
 #include "TrashService.h"
 #include "TrashModel.h"
@@ -34,6 +36,8 @@ private slots:
     void listRejectsInvalidDeletionDate();
     void modelExposesThreeColumns();
     void modelSortsByDateDescendingByDefault();
+    void modelRefreshSurvivesServiceDestruction();
+    void modelRefreshSurvivesModelDestruction();
 
 private:
     QString m_trashRoot;
@@ -413,6 +417,39 @@ void TrashTest::modelSortsByDateDescendingByDefault()
              QStringLiteral("recente.txt"));
     QCOMPARE(model.data(model.index(1, 0), TrashModel::NameRole).toString(),
              QStringLiteral("antigo.txt"));
+}
+
+void TrashTest::modelRefreshSurvivesServiceDestruction()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    auto *service = new TrashService(root.path());
+    TrashModel model;
+    model.setService(service);
+    QSignalSpy refreshed(&model, &TrashModel::refreshed);
+    QThreadPool::globalInstance()->reserveThread();
+    model.refresh();
+    delete service;
+    QThreadPool::globalInstance()->releaseThread();
+    QTRY_COMPARE(refreshed.count(), 1);
+    QCOMPARE(model.rowCount(), 0);
+}
+
+void TrashTest::modelRefreshSurvivesModelDestruction()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QThreadPool *pool = QThreadPool::globalInstance();
+    pool->waitForDone();
+    pool->reserveThread();
+    auto *service = new TrashService(root.path());
+    auto *model = new TrashModel;
+    model->setService(service);
+    model->refresh();
+    delete model;
+    delete service;
+    pool->releaseThread();
+    QVERIFY(pool->waitForDone(5000));
 }
 
 int main(int argc, char *argv[])

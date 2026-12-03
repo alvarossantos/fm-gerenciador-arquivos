@@ -2447,10 +2447,10 @@ bool FileTab::restoreSelected()
     }
 
     QPointer<FileTab> guard(this);
-    TrashService *service = m_trashService;
+    const TrashService service = *m_trashService;
     QThreadPool::globalInstance()->start([guard, service, item] {
         QString detail;
-        const RestoreStatus status = service->restore(item, &detail);
+        const RestoreStatus status = service.restore(item, &detail);
         if (!guard)
             return;
         QMetaObject::invokeMethod(guard, [guard, item, status, detail] {

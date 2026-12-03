@@ -130,9 +130,11 @@ void TrashModel::refresh()
     m_errorMessage.clear();
 
     QPointer<TrashModel> guard(this);
-    QThreadPool::globalInstance()->start([guard, service = m_service, generation] {
+    QThreadPool::globalInstance()->start([guard, service = *m_service, generation] {
         QString error;
-        QVector<TrashItem> items = service->list(&error);
+        QVector<TrashItem> items = service.list(&error);
+        if (!guard)
+            return;
 
         QMetaObject::invokeMethod(guard, [guard, items, error, generation] {
             if (!guard)
