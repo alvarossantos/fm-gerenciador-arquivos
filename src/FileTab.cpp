@@ -2455,15 +2455,14 @@ bool FileTab::restoreSelected()
 
     auto *producer = new TrashRestoreProducer;
     connect(producer, &TrashRestoreProducer::restoreDone,
-            this, [this](RestoreStatus status, QString detail) {
-                handleRestoreFinished(m_restorePendingItem, status, detail);
+            this, [this](TrashItem item, RestoreStatus status, QString detail) {
+                handleRestoreFinished(item, status, detail);
             }, Qt::QueuedConnection);
 
-    m_restorePendingItem = item;
     QThreadPool::globalInstance()->start([producer, service = *m_trashService, item] {
         QString detail;
         const RestoreStatus status = service.restore(item, &detail);
-        emit producer->restoreDone(status, detail);
+        emit producer->restoreDone(item, status, detail);
         producer->deleteLater();
     });
     return true;

@@ -617,6 +617,7 @@ private slots:
     void trashCopyAndCutDoNotExposeOriginPath();
     void trashUnrestorableItemIsNotRestorable();
     void trashEnterRestoresOnceWithoutLauncher();
+    void trashTwoRestoresConcurrently();
     void cleanup();
 };
 
@@ -4383,6 +4384,75 @@ void FileTabTest::trashEnterRestoresOnceWithoutLauncher()
 
     // O lançador de arquivos não foi acionado
     QVERIFY(!launcherInvoked);
+}
+
+void FileTabTest::trashTwoRestoresConcurrently()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString trashRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash";
+    // Isolamento
+    QDir filesDir(trashRoot + "/files");
+    QDir infoDir(trashRoot + "/info");
+    if (filesDir.exists()) {
+        for (const QString &f : filesDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
+            QFile::remove(filesDir.filePath(f));
+    }
+    if (infoDir.exists()) {
+        for (const QString &f : infoDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
+            QFile::remove(infoDir.filePath(f));
+    }
+
+    QTemporaryDir source(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
+    QVERIFY(source.isValid());
+    const QString file1 = source.filePath("arquivo1.txt");
+    const QString file2 = source.filePath("arquivo2.txt");
+    QVERIFY(QFile(file1).open(QIODevice::WriteOnly));
+    QVERIFY(QFile(file2).open(QIODevice::WriteOnly));
+
+    const TrashItem item1 = placeItemInTrash(trashRoot, QStringLiteral("arquivo1.txt"), file1, file1);
+    const TrashItem item2 = placeItemInTrash(trashRoot, QStringLiteral("arquivo2.txt"), file2, file2);
+    QVERIFY(QFile::remove(file1));
+    QVERIFY(QFile::remove(file2));
+
+    FileTab tab(dir.path());
+    auto *trashService = new TrashService(trashRoot);
+    tab.setTrashService(trashService);
+    QVERIFY(tab.goTo(FileTab::TrashRoute));
+
+    tab.trashModel()->applyItems({item1, item2});
+
+    QAbstractItemView *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    QVERIFY(view->model()->rowCount() == 2);
+
+    // Primeira restauração: seleciona item1 e dispara
+    view->selectionModel()->select(view->model()->index(0, 0),
+                                   QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    view->setCurrentIndex(view->model()->index(0, 0));
+    QVERIFY(tab.restoreSelected());
+
+    // Segunda restauração: seleciona item2 e dispara imediatamente,
+    // antes de receber o resultado da primeira
+    view->selectionModel()->select(view->model()->index(1, 0),
+                                   QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    view->setCurrentIndex(view->model()->index(1, 0));
+    QVERIFY(tab.restoreSelected());
+
+    // Ambos devem completar: exatamente 2 emissões de restoreFinished
+    QSignalSpy spy(&tab, &FileTab::restoreFinished);
+    QTRY_COMPARE(spy.count(), 2);
+
+    // Ambos os arquivos devem estar nos destinos corretos
+    QTRY_VERIFY(QFile::exists(file1));
+    QTRY_VERIFY(QFile::exists(file2));
+    QTRY_VERIFY(!QFile::exists(trashRoot + "/files/" + item1.id));
+    QTRY_VERIFY(!QFile::exists(trashRoot + "/files/" + item2.id));
+    QTRY_VERIFY(!QFile::exists(trashRoot + "/info/" + item1.id + ".trashinfo"));
+    QTRY_VERIFY(!QFile::exists(trashRoot + "/info/" + item2.id + ".trashinfo"));
+
+    // Duas mensagens de status (uma para cada destino)
+    QCOMPARE(spy.count(), 2);
 }
 
     QTEST_MAIN(FileTabTest)

@@ -51,7 +51,7 @@ public:
         : QObject(parent) {}
 
 signals:
-    void restoreDone(RestoreStatus status, QString detail);
+    void restoreDone(TrashItem item, RestoreStatus status, QString detail);
 };
 
 using RestoreBackupHook = std::function<bool(const QString &, const QString &)>;
@@ -225,7 +225,6 @@ private:
     TrashService *m_trashService = nullptr;
     QMetaObject::Connection m_trashTreeActivatedConnection;
     QMetaObject::Connection m_trashIconsActivatedConnection;
-    TrashItem m_restorePendingItem;
     QTreeView *m_tree;
     QListView *m_icons;
     QStackedWidget *m_stack;
