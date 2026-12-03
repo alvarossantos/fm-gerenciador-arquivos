@@ -849,6 +849,10 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
                                              tr("Recentes"), m_places);
     recentesItem->setData(Qt::UserRole, QStringLiteral("fm://recentes"));
     recentesItem->setData(PlaceGroupRole, QStringLiteral("recentes"));
+    auto *trashItem = new QListWidgetItem(QIcon::fromTheme("user-trash"),
+                                          tr("Lixeira"), m_places);
+    trashItem->setData(Qt::UserRole, QStringLiteral("fm://lixeira"));
+    trashItem->setData(PlaceGroupRole, QStringLiteral("trash"));
     auto *root = new QListWidgetItem(QIcon::fromTheme("drive-harddisk"), tr("Raiz (/)"), m_places);
     root->setData(Qt::UserRole, QStringLiteral("/"));
     connect(m_places, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
@@ -868,6 +872,10 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
         }
         if (it->data(Qt::UserRole).toString() == RecentesRoute) {
             goTo(RecentesRoute);
+            return;
+        }
+        if (it->data(Qt::UserRole).toString() == TrashRoute) {
+            goTo(TrashRoute);
             return;
         }
         if (it->data(FavoriteIndexRole).isValid()) {
@@ -1130,7 +1138,7 @@ bool FileTab::goTo(const QString &path, bool addHistory)
     emit pathChanged(abs);
     emit titleChanged(home ? tr("Início")
                            : recentes ? tr("Recentes")
-                                      : trash ? tr("Lixeira — Prisma")
+                                      : trash ? tr("Lixeira")
                                               : (abs == QLatin1String("/") ? QStringLiteral("/")
                                                                              : QFileInfo(path).fileName()));
     return true;

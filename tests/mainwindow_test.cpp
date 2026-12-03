@@ -18,6 +18,7 @@
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
+#include "TrashService.h"
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QItemSelectionModel>
@@ -554,6 +555,8 @@ private slots:
     void recentesExecutableChooserLaunchAndCancel();
     void recentesCopyShortcutCopiesPath();
     void recentesTruncatedAtTwoEightyPixels();
+    void trashRouteShowsTitleAndDisablesUp();
+    void trashPlaceInSidebar();
 };
 
 void MainWindowTest::shortcutActionsHaveReadableLabels()
@@ -4344,6 +4347,40 @@ void MainWindowTest::recentesTruncatedAtTwoEightyPixels()
     QVERIFY(clear);
     QVERIFY(clear->isVisible());
     QVERIFY(clear->isEnabled());
+}
+
+void MainWindowTest::trashRouteShowsTitleAndDisablesUp()
+{
+    MainWindow w(QDir::homePath());
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    tab->setTrashService(new TrashService);
+
+    QVERIFY(tab->goTo(FileTab::TrashRoute));
+    QCOMPARE(w.windowTitle(), QStringLiteral("Lixeira — Prisma"));
+
+    // Subir está desabilitado em rotas virtuais
+    QVERIFY(!w.findChild<QAction *>(QStringLiteral("upAction"))->isEnabled());
+}
+
+void MainWindowTest::trashPlaceInSidebar()
+{
+    MainWindow w(QDir::homePath());
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+
+    bool foundTrash = false;
+    for (int i = 0; i < places->count(); ++i) {
+        QListWidgetItem *it = places->item(i);
+        if (it->data(Qt::UserRole).toString() == FileTab::TrashRoute) {
+            foundTrash = true;
+            QCOMPARE(it->text(), QStringLiteral("Lixeira"));
+        }
+    }
+    QVERIFY(foundTrash);
 }
 
 QTEST_MAIN(MainWindowTest)
