@@ -3,6 +3,7 @@
 #include "RecentesManager.h"
 #include "RecentesModel.h"
 #include "PropertiesDialog.h"
+#include "TrashModel.h"
 #include "ThumbnailProxy.h"
 
 #include <QAction>
@@ -10,6 +11,7 @@
 #include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDebug>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -644,6 +646,8 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_model->setReadOnly(false);
     m_model->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::AllDirs);
     m_proxy = new ThumbnailProxy(m_model, this);
+    m_proxySourceModel = m_proxy;
+    m_trashModel = new TrashModel(this);
     connect(m_model, &QFileSystemModel::directoryLoaded, this, [this](const QString &dir) {
         if (dir == currentDirectory() && selectedPaths().isEmpty())
             onSelectionChanged();
@@ -935,10 +939,19 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     sc(QKeySequence::Paste, [this] { paste(); });
     m_deleteShortcut = sc(QKeySequence(Qt::Key_Delete),
                           [this] { trashSelected(selectedPaths()); });
+    m_deleteShortcut->setObjectName(QStringLiteral("deleteShortcut"));
     m_shiftDeleteShortcut = sc(QKeySequence(Qt::SHIFT | Qt::Key_Delete),
                                [this] { deleteSelected(selectedPaths()); });
+    m_shiftDeleteShortcut->setObjectName(QStringLiteral("shiftDeleteShortcut"));
     m_f2Shortcut = sc(QKeySequence(Qt::Key_F2),
                       [this] { renameCurrent(pathOf(currentView()->currentIndex())); });
+    m_f2Shortcut->setObjectName(QStringLiteral("f2Shortcut"));
+
+    // Enter restaura o item selecionado na Lixeira
+    auto *restoreShortcut = new QShortcut(QKeySequence(Qt::Key_Return), this,
+                                          [this] { if (isTrash()) restoreSelected(); });
+    restoreShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    restoreShortcut->setObjectName(QStringLiteral("restoreShortcut"));
 
     m_realPath = startPath == HomeRoute ? QDir::homePath() : QDir::cleanPath(startPath);
     goTo(startPath);
@@ -967,6 +980,8 @@ QAbstractItemView *FileTab::currentView() const
 
 QString FileTab::pathOf(const QModelIndex &proxyIndex) const
 {
+    if (isTrash())
+        return m_trashModel->data(proxyIndex, TrashModel::IdRole).toString();
     return m_model->filePath(m_proxy->mapToSource(proxyIndex));
 }
 
@@ -985,8 +1000,9 @@ QStringList FileTab::selectedPaths() const
 void FileTab::updatePlacesSelection()
 {
     if (isVirtualRoute()) {
-        const QString group = isRecentes() ? QStringLiteral("recentes")
-                                           : QStringLiteral("home");
+        const QString group = isTrash() ? QStringLiteral("trash")
+                                        : isRecentes() ? QStringLiteral("recentes")
+                                                       : QStringLiteral("home");
         for (int i = 0; i < m_places->count(); ++i) {
             if (m_places->item(i)->data(PlaceGroupRole).toString() == group) {
                 m_places->setCurrentItem(m_places->item(i));
@@ -1042,18 +1058,22 @@ bool FileTab::goTo(const QString &path, bool addHistory)
 {
     const bool home = path == HomeRoute;
     const bool recentes = path == RecentesRoute;
-    const bool virtualRoute = home || recentes;
-    const QFileInfo fi(path);
-    if (!virtualRoute && !fi.isDir()) {
-        emit statusMessage(tr("Pasta inválida: %1").arg(path));
-        return false;
-    }
-    if (!virtualRoute && !fi.isReadable()) {
-        emit statusMessage(tr("Sem permissão para abrir: %1").arg(path));
-        return false;
+    const bool trash = path == TrashRoute;
+    const bool virtualRoute = home || recentes || trash;
+    if (!virtualRoute) {
+        const QFileInfo fi(path);
+        if (!fi.isDir()) {
+            emit statusMessage(tr("Pasta inválida: %1").arg(path));
+            return false;
+        }
+        if (!fi.isReadable()) {
+            emit statusMessage(tr("Sem permissão para abrir: %1").arg(path));
+            return false;
+        }
     }
     const QString abs = home ? HomeRoute
-                             : (recentes ? RecentesRoute : QDir::cleanPath(fi.absoluteFilePath()));
+                             : (recentes ? RecentesRoute
+                                         : (trash ? TrashRoute : QDir::cleanPath(QFileInfo(path).absoluteFilePath())));
     if (!virtualRoute)
         m_realPath = abs;
 
@@ -1085,7 +1105,18 @@ bool FileTab::goTo(const QString &path, bool addHistory)
     } else if (recentes) {
         rebuildRecentes();
         m_stack->setCurrentWidget(m_recentesPage);
+    } else if (trash) {
+        m_trashModel->refresh();
+        m_tree->setModel(m_trashModel);
+        m_icons->setModel(m_trashModel);
+        m_tree->setRootIndex(QModelIndex());
+        m_icons->setRootIndex(QModelIndex());
+        m_stack->setCurrentWidget(m_iconMode ? static_cast<QWidget *>(m_icons)
+                                             : static_cast<QWidget *>(m_tree));
     } else {
+        m_proxySourceModel = m_proxy;
+        m_tree->setModel(m_proxy);
+        m_icons->setModel(m_proxy);
         m_model->setRootPath(abs);
         const QModelIndex idx = m_proxy->mapFromSource(m_model->index(abs));
         m_tree->setRootIndex(idx);
@@ -1099,8 +1130,9 @@ bool FileTab::goTo(const QString &path, bool addHistory)
     emit pathChanged(abs);
     emit titleChanged(home ? tr("Início")
                            : recentes ? tr("Recentes")
-                                      : (abs == QLatin1String("/") ? QStringLiteral("/")
-                                                                   : fi.fileName()));
+                                      : trash ? tr("Lixeira — Prisma")
+                                              : (abs == QLatin1String("/") ? QStringLiteral("/")
+                                                                             : QFileInfo(path).fileName()));
     return true;
 }
 
@@ -1260,6 +1292,12 @@ void FileTab::setRecentesManager(RecentesManager *manager)
     }
     rebuildPlaces();
     rebuildRecentes();
+}
+
+void FileTab::setTrashService(TrashService *service)
+{
+    m_trashService = service;
+    m_trashModel->setService(service);
 }
 
 void FileTab::openRecentFile(const QString &path)
@@ -1714,6 +1752,20 @@ void FileTab::showContextMenu(const QPoint &pos)
     const auto label = [this](const QString &text, const QString &shortcut = QString()) {
         return menuLabel(text, shortcut);
     };
+
+    // ----- rota da Lixeira: apenas Restaurar -----
+    if (isTrash()) {
+        if (!sel.isEmpty()) {
+            const QString first = sel.first();
+            menu.addAction(QIcon::fromTheme("edit-undo"),
+                           label(tr("Restaurar")), this, [this, first] { restoreSelected(); });
+        }
+        if (contextMenuHook)
+            contextMenuHook(&menu, sel);
+        menu.exec(v->viewport()->mapToGlobal(pos));
+        return;
+    }
+
     const auto addPaste = [this, &menu, &label] {
         QAction *act = menu.addAction(QIcon::fromTheme("edit-paste"), label(tr("Colar")), this,
                                       [this] { paste(); });
@@ -2345,6 +2397,51 @@ void FileTab::deleteSelected(const QStringList &paths)
         if (!removePath(p))
             ++fail;
     emit statusMessage(fail ? tr("%1 item(ns) não puderam ser excluídos").arg(fail) : tr("Excluído"));
+}
+
+bool FileTab::restoreSelected()
+{
+    if (!isTrash())
+        return false;
+
+    QAbstractItemView *v = currentView();
+    const QModelIndex idx = v->currentIndex();
+    if (!idx.isValid())
+        return false;
+
+    const TrashItem item = m_trashModel->itemAt(idx.row());
+    if (!item.restorable) {
+        emit statusMessage(tr("Não é possível restaurar: %1").arg(item.problem));
+        return false;
+    }
+
+    if (!m_trashService) {
+        emit statusMessage(tr("Serviço da lixeira não disponível"));
+        return false;
+    }
+
+    QString detail;
+    const RestoreStatus status = m_trashService->restore(item, &detail);
+    switch (status) {
+    case RestoreStatus::Ok:
+        emit statusMessage(tr("Restaurado em %1").arg(item.originPath));
+        m_trashModel->refresh();
+        return true;
+    case RestoreStatus::MetadataCleanupFailed:
+        emit statusMessage(tr("Restaurado, mas não foi possível limpar o metadado"));
+        m_trashModel->refresh();
+        return true;
+    case RestoreStatus::Occupied:
+        emit statusMessage(tr("Não é possível restaurar: destino ocupado (%1)").arg(detail));
+        return false;
+    case RestoreStatus::MissingMetadata:
+        emit statusMessage(tr("Não é possível restaurar: %1").arg(detail));
+        return false;
+    case RestoreStatus::Failed:
+        emit statusMessage(tr("Não é possível restaurar: %1").arg(detail));
+        return false;
+    }
+    return false;
 }
 
 void FileTab::renameCurrent(const QString &path)
