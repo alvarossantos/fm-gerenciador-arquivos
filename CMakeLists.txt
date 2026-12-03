@@ -38,6 +38,7 @@ if(ipo_ok AND CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 install(TARGETS fm RUNTIME DESTINATION bin)
+install(FILES packaging/fm.desktop DESTINATION share/applications)
 
 include(CTest)
 if(BUILD_TESTING)
