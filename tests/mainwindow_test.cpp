@@ -502,6 +502,7 @@ private slots:
     void prismaIconResourcesAreEmbedded();
     void toolbarIconsFollowThemePalette();
     void menusUseRoundedPopupAttributes();
+    void systemPaletteChangeRetintsToolbarIcons();
     void shortcutActionsHaveReadableLabels();
     void viewModeSwitchesBothWaysFromToolbarAndContextMenu();
     void viewMenuSharesToolbarStateAcrossTabs();
@@ -1341,6 +1342,64 @@ void MainWindowTest::menusUseRoundedPopupAttributes()
         QVERIFY2(menu->testAttribute(Qt::WA_TranslucentBackground), qPrintable(name));
         QVERIFY2(menu->windowFlags().testFlag(Qt::FramelessWindowHint), qPrintable(name));
     }
+}
+
+void MainWindowTest::systemPaletteChangeRetintsToolbarIcons()
+{
+    TempConfig config;
+    const QPalette originalPalette = qApp->palette();
+    const QString originalStyle = qApp->styleSheet();
+    const auto restore = qScopeGuard([&originalPalette, &originalStyle] {
+        qApp->setPalette(originalPalette);
+        qApp->setStyleSheet(originalStyle);
+        PrismaIcons::clearCache();
+    });
+
+    ThemeManager theme;
+    MainWindow w(QDir::homePath());
+    w.setThemeManager(&theme);
+    w.show();
+
+    QAction *back = findAction(&w, QStringLiteral("Voltar"));
+    QVERIFY(back);
+    QVERIFY(!back->icon().isNull());
+
+    QPalette changed = qApp->palette();
+    changed.setColor(QPalette::ButtonText, QColor(QStringLiteral("#12ab34")));
+    changed.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(QStringLiteral("#8899aa")));
+    qApp->setPalette(changed);
+    QApplication::processEvents();
+
+    const QColor expected = QApplication::palette().color(QPalette::ButtonText);
+    const QColor expectedDisabled =
+        QApplication::palette().color(QPalette::Disabled, QPalette::ButtonText);
+    QCOMPARE(expected, QColor(QStringLiteral("#12ab34")));
+    QCOMPARE(expectedDisabled, QColor(QStringLiteral("#8899aa")));
+
+    // QIcon::pixmap pode converter a cor para o espaço do dispositivo; tolerar
+    // alguns níveis mantém o teste estável sem aceitar a cor antiga.
+    const auto close = [](const QColor &a, const QColor &b, int tolerance) {
+        return qAbs(a.red() - b.red()) <= tolerance
+            && qAbs(a.green() - b.green()) <= tolerance
+            && qAbs(a.blue() - b.blue()) <= tolerance;
+    };
+    const auto hasTint = [&close](const QImage &image, const QColor &color) {
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor pixel = image.pixelColor(x, y);
+                if (pixel.alpha() > 200 && close(pixel, color, 4))
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    const QImage normal = back->icon().pixmap(24, 24).toImage();
+    const QImage disabled = back->icon().pixmap(24, 24, QIcon::Disabled).toImage();
+    QVERIFY2(hasTint(normal, expected),
+             "ícone ativo da toolbar manteve a cor da paleta anterior em modo Sistema");
+    QVERIFY2(hasTint(disabled, expectedDisabled),
+             "ícone desabilitado da toolbar manteve a cor da paleta anterior em modo Sistema");
 }
 
 void MainWindowTest::viewMenuSharesToolbarStateAcrossTabs()

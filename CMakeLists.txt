@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Svg)
 
 add_executable(fm
   resources/themes.qrc
@@ -31,7 +31,7 @@ add_executable(fm
   src/RecentesManager.cpp
   src/RecentesWorker.cpp
 )
-target_link_libraries(fm PRIVATE Qt6::Widgets)
+target_link_libraries(fm PRIVATE Qt6::Widgets Qt6::Svg)
 target_compile_options(fm PRIVATE -Wall -Wextra)
 
 include(CheckIPOSupported)
@@ -76,7 +76,7 @@ if(BUILD_TESTING)
   set_tests_properties(filetab_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   add_executable(mainwindow_test tests/mainwindow_test.cpp src/MainWindow.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThemeManager.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/FileOperations.cpp src/OperationsManager.cpp src/OperationsPanel.cpp src/RecentesManager.cpp src/RecentesWorker.cpp src/RecentesModel.cpp resources/themes.qrc resources/icons.qrc src/PrismaIcons.cpp src/PrismaMenu.cpp)
   target_include_directories(mainwindow_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_link_libraries(mainwindow_test PRIVATE Qt6::Widgets Qt6::Test)
+  target_link_libraries(mainwindow_test PRIVATE Qt6::Widgets Qt6::Svg Qt6::Test)
   add_test(NAME mainwindow_test COMMAND mainwindow_test)
   set_tests_properties(mainwindow_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   add_executable(uipreferences_test tests/uipreferences_test.cpp src/UiPreferences.cpp)

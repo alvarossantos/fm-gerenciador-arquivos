@@ -4,10 +4,10 @@
 #include <QFile>
 #include <QHash>
 #include <QImage>
-#include <QImageReader>
 #include <QPainter>
 #include <QPalette>
 #include <QPixmap>
+#include <QSvgRenderer>
 
 namespace {
 
@@ -25,15 +25,18 @@ QImage renderSvg(const QString &name)
     if (!file.open(QIODevice::ReadOnly))
         return {};
 
-    QImageReader reader(&file, "svg");
-    const QSize intrinsic = reader.size();
-    if (intrinsic.isValid())
-        reader.setScaledSize(intrinsic.scaled(kRenderSize, kRenderSize, Qt::KeepAspectRatio));
-    QImage image = reader.read();
-    if (image.isNull())
+    // QSvgRenderer em vez de QImageReader: o renderer vem do Qt6::Svg linkado
+    // no binário, sem depender do plugin de imageformats em tempo de execução.
+    QSvgRenderer renderer(file.readAll());
+    if (!renderer.isValid()) {
+        qWarning("PrismaIcons: SVG inválido: %s", qPrintable(name));
         return {};
-    if (image.format() != QImage::Format_ARGB32_Premultiplied)
-        image = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    }
+
+    QImage image(kRenderSize, kRenderSize, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    renderer.render(&painter);
     return image;
 }
 
