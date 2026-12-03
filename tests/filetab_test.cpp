@@ -553,6 +553,7 @@ private slots:
     void closingTabAfterCompletedCompressionDoesNotDeleteReusedTemporaryPath();
     void closingTabAfterCompletedExtractionDoesNotDeleteReusedScratchPath();
     void zoomChangesIconAndGridSize();
+    void gridCellTracksIconWithoutDoubling();
     void zoomClampsAndSurvivesModeSwitch();
     void gridLegendsReserveCellHeightAtBothZooms();
     void gridLegendSelectedRowUsesHighlightBackground();
@@ -3341,7 +3342,34 @@ void FileTabTest::zoomChangesIconAndGridSize()
     tab.setZoom(150);
     QCOMPARE(tab.zoom(), 150);
     QVERIFY(icons->iconSize().width() > 72);
-    QVERIFY(icons->gridSize().width() > 112);
+    QVERIFY(icons->gridSize().width() > icons->iconSize().width());
+    QVERIFY(icons->gridSize().width() >= 96);
+}
+
+void FileTabTest::gridCellTracksIconWithoutDoubling()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    FileTab tab(dir.path());
+
+    QListView *icons = nullptr;
+    for (QListView *view : tab.findChildren<QListView *>())
+        if (view->objectName() == QStringLiteral("fileIcons"))
+            icons = view;
+    QVERIFY(icons);
+
+    for (UiPreset preset : {UiPreset::Compact, UiPreset::Balanced, UiPreset::Advanced}) {
+        tab.applyUiPreferences(defaultUiPreferences(preset));
+        QCOMPARE(icons->gridSize().width(), 96);
+        QVERIFY(icons->gridSize().width() >= icons->iconSize().width());
+    }
+
+    tab.applyUiPreferences(defaultUiPreferences(UiPreset::Advanced));
+    QCOMPARE(icons->iconSize(), QSize(64, 64));
+    tab.setZoom(200);
+    QCOMPARE(icons->iconSize(), QSize(128, 128));
+    QVERIFY(icons->gridSize().width() >= icons->iconSize().width());
+    QVERIFY(icons->gridSize().width() < 2 * 96);
 }
 
 void FileTabTest::zoomClampsAndSurvivesModeSwitch()
@@ -3431,7 +3459,7 @@ void FileTabTest::viewRefinementsAreApplied()
         if (view->objectName() == QStringLiteral("fileIcons"))
             icons = view;
     QVERIFY(icons);
-    QCOMPARE(icons->spacing(), 8);
+    QCOMPARE(icons->spacing(), 2);
 
     auto *places = tab.findChild<QListWidget *>(QStringLiteral("places"));
     QVERIFY(places);
