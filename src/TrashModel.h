@@ -6,6 +6,20 @@
 
 #include "TrashService.h"
 
+// Produtor que sobrevê à tarefa de listagem: a conexão enfileirada é
+// estabelecida antes de iniciar o worker, que entrega o resultado sem
+// consultar o modelo diretamente.
+class TrashModelRefreshProducer : public QObject {
+    Q_OBJECT
+public:
+    explicit TrashModelRefreshProducer(QObject *parent = nullptr)
+        : QObject(parent) {}
+
+signals:
+    void itemsReady(QVector<TrashItem> items, int generation);
+    void errorOccurred(QString error, int generation);
+};
+
 class TrashModel : public QAbstractTableModel {
     Q_OBJECT
 public:

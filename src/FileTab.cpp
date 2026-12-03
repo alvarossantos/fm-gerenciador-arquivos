@@ -2453,17 +2453,18 @@ bool FileTab::restoreSelected()
         return false;
     }
 
-    QPointer<FileTab> guard(this);
-    const TrashService service = *m_trashService;
-    QThreadPool::globalInstance()->start([guard, service, item] {
+    auto *producer = new TrashRestoreProducer;
+    connect(producer, &TrashRestoreProducer::restoreDone,
+            this, [this](RestoreStatus status, QString detail) {
+                handleRestoreFinished(m_restorePendingItem, status, detail);
+            }, Qt::QueuedConnection);
+
+    m_restorePendingItem = item;
+    QThreadPool::globalInstance()->start([producer, service = *m_trashService, item] {
         QString detail;
         const RestoreStatus status = service.restore(item, &detail);
-        if (!guard)
-            return;
-        QMetaObject::invokeMethod(guard, [guard, item, status, detail] {
-            if (guard)
-                guard->handleRestoreFinished(item, status, detail);
-        }, Qt::QueuedConnection);
+        emit producer->restoreDone(status, detail);
+        producer->deleteLater();
     });
     return true;
 }

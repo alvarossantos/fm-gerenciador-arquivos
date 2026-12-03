@@ -41,6 +41,19 @@ class ThumbnailProxy;
 class TrashService;
 class TrashModel;
 
+// Produtor que sobrevê à tarefa de restauração: a conexão enfileirada é
+// estabelecida antes de iniciar o worker, que entrega o resultado sem
+// consultar a aba diretamente.
+class TrashRestoreProducer : public QObject {
+    Q_OBJECT
+public:
+    explicit TrashRestoreProducer(QObject *parent = nullptr)
+        : QObject(parent) {}
+
+signals:
+    void restoreDone(RestoreStatus status, QString detail);
+};
+
 using RestoreBackupHook = std::function<bool(const QString &, const QString &)>;
 void setRestoreBackupHookForTests(RestoreBackupHook hook);
 using WaitForProcessHook = std::function<bool(QProcess *, int)>;
@@ -212,6 +225,7 @@ private:
     TrashService *m_trashService = nullptr;
     QMetaObject::Connection m_trashTreeActivatedConnection;
     QMetaObject::Connection m_trashIconsActivatedConnection;
+    TrashItem m_restorePendingItem;
     QTreeView *m_tree;
     QListView *m_icons;
     QStackedWidget *m_stack;

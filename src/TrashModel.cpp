@@ -1,6 +1,4 @@
 #include "TrashModel.h"
-
-#include <QPointer>
 #include <QThreadPool>
 #include <QTimer>
 
@@ -129,29 +127,33 @@ void TrashModel::refresh()
     m_error = false;
     m_errorMessage.clear();
 
-    QPointer<TrashModel> guard(this);
-    QThreadPool::globalInstance()->start([guard, service = *m_service, generation] {
+    auto *producer = new TrashModelRefreshProducer;
+
+    connect(producer, &TrashModelRefreshProducer::itemsReady,
+            this, [this](QVector<TrashItem> items, int gen) {
+                if (gen != m_generation)
+                    return; // resultado obsoleto, descartar
+                applyItems(std::move(items));
+                emit refreshed(m_items.size());
+            }, Qt::QueuedConnection);
+
+    connect(producer, &TrashModelRefreshProducer::errorOccurred,
+            this, [this](QString error, int gen) {
+                if (gen != m_generation)
+                    return; // resultado obsoleto, descartar
+                m_error = true;
+                m_errorMessage = error;
+                emit errorOccurred(error);
+            }, Qt::QueuedConnection);
+
+    QThreadPool::globalInstance()->start([producer, service = *m_service, generation] {
         QString error;
         QVector<TrashItem> items = service.list(&error);
-        if (!guard)
-            return;
-
-        QMetaObject::invokeMethod(guard, [guard, items, error, generation] {
-            if (!guard)
-                return; // modelo destruído antes da entrega
-            if (generation != guard->m_generation)
-                return; // resultado obsoleto, descartar
-
-            if (!error.isEmpty()) {
-                guard->m_error = true;
-                guard->m_errorMessage = error;
-                emit guard->errorOccurred(error);
-                return;
-            }
-
-            guard->applyItems(std::move(items));
-            emit guard->refreshed(guard->m_items.size());
-        }, Qt::QueuedConnection);
+        if (error.isEmpty())
+            emit producer->itemsReady(std::move(items), generation);
+        else
+            emit producer->errorOccurred(error, generation);
+        producer->deleteLater();
     });
 }
 

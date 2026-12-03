@@ -26,6 +26,7 @@ static TrashItem placeItemInTrash(const QString &root, const QString &id,
     item.name = QFileInfo(pathValue).fileName();
     item.originDir = QFileInfo(pathValue).dir().absolutePath();
     item.originPath = pathValue;
+    item.restorable = true;
     return item;
 }
 
