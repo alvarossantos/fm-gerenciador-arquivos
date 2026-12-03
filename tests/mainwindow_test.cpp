@@ -500,6 +500,7 @@ private slots:
     void newTabInheritsCurrentZoom();
     void viewMenuSeparatesZoomFromGridLegends();
     void prismaIconResourcesAreEmbedded();
+    void toolbarIconsFollowThemePalette();
     void shortcutActionsHaveReadableLabels();
     void viewModeSwitchesBothWaysFromToolbarAndContextMenu();
     void viewMenuSharesToolbarStateAcrossTabs();
@@ -1283,6 +1284,46 @@ void MainWindowTest::prismaIconResourcesAreEmbedded()
     QVERIFY(tinted);
 
     QVERIFY(PrismaIcons::icon(QStringLiteral("nao-existe")).isNull());
+}
+
+void MainWindowTest::toolbarIconsFollowThemePalette()
+{
+    TempConfig config;
+    const QPalette originalPalette = qApp->palette();
+    const QString originalStyle = qApp->styleSheet();
+    const auto restore = qScopeGuard([&originalPalette, &originalStyle] {
+        qApp->setPalette(originalPalette);
+        qApp->setStyleSheet(originalStyle);
+        PrismaIcons::clearCache();
+    });
+    MainWindow w(QDir::homePath());
+    w.show();
+
+    QAction *back = findAction(&w, QStringLiteral("Voltar"));
+    QVERIFY(back);
+    QVERIFY(!back->icon().isNull());
+    const QImage before = back->icon().pixmap(24, 24).toImage();
+
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    QVERIFY(menu);
+    menuAction(menu, QStringLiteral("Nord"))->trigger();
+    QApplication::processEvents();
+
+    const QImage after = back->icon().pixmap(24, 24).toImage();
+    QVERIFY(before != after);
+
+    const QColor expected = QApplication::palette().color(QPalette::ButtonText);
+    bool tinted = false;
+    for (int y = 0; y < after.height() && !tinted; ++y) {
+        for (int x = 0; x < after.width(); ++x) {
+            const QColor color = after.pixelColor(x, y);
+            if (color.alpha() > 200 && color.rgb() == expected.rgb()) {
+                tinted = true;
+                break;
+            }
+        }
+    }
+    QVERIFY(tinted);
 }
 
 void MainWindowTest::viewMenuSharesToolbarStateAcrossTabs()

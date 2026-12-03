@@ -68,6 +68,8 @@ private:
     void closeTab(int index);
     void syncTabBarVisibility();
     void syncToolbar();
+    void refreshToolbarIcons();
+    void onThemeApplied();
     void syncToolbarActions();
     void syncSortActions();
     void navigateBreadcrumb(const QString &path);
@@ -97,6 +99,7 @@ private:
     QAction *m_gridSizeAct = nullptr;
     QAction *m_gridDateAct = nullptr;
     QAction *m_newTabAct = nullptr;
+    QAction *m_newWindowAct = nullptr;
     QMenu *m_themeMenu = nullptr;
     QAction *m_themeSystemAct = nullptr;
     QAction *m_themeShellAct = nullptr;

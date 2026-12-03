@@ -1549,7 +1549,6 @@ void FileTab::applyUiPreferences(const UiPreferences &prefs)
     rebuildPlaces();
 
     const int treeSide = qMax(8, prefs.iconSize / 2);
-    const int gridCell = qMax(96, prefs.iconSize + 32);
     m_treeIconBase = QSize(treeSide, treeSide);
     m_gridIconBase = QSize(prefs.iconSize, prefs.iconSize);
     setGridLegends(prefs.gridSize, prefs.gridDate);
