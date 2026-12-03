@@ -25,6 +25,8 @@ add_executable(fm
   src/RecentesModel.cpp
   src/RecentesManager.cpp
   src/RecentesWorker.cpp
+  src/TrashService.cpp
+  src/TrashModel.cpp
 )
 target_link_libraries(fm PRIVATE Qt6::Widgets)
 target_compile_options(fm PRIVATE -Wall -Wextra)
