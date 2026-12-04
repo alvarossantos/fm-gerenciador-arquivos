@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "FileTab.h"
+#include "OperationsPanel.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -18,11 +19,13 @@
 #include <QHash>
 #include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QInputDialog>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPaintEvent>
 #include <QPoint>
+#include <QProcess>
 #include <QResizeEvent>
 #include <QSettings>
 #include <QShortcut>
@@ -77,10 +80,14 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_tabs->setTabsClosable(true);
     m_tabs->setMovable(true);
     setCentralWidget(m_tabs);
-    auto *operationsDock = qobject_cast<QDockWidget *>(m_operations.panelWidget());
-    addDockWidget(Qt::BottomDockWidgetArea, operationsDock);
-    if (operationsDock)
-        operationsDock->hide(); // aparece somente quando o primeiro lote for aceito
+    auto *operationsPanel = m_operations.panelWidget();
+    operationsPanel->setParent(this);
+    operationsPanel->hide();
+    connect(static_cast<OperationsPanel *>(operationsPanel), &OperationsPanel::contentHeightChanged,
+            this, [this, operationsPanel] {
+                if (operationsPanel->isVisible())
+                    positionOperationsPanel();
+            });
 
     auto *tb = addToolBar(tr("Navegação"));
     m_toolbar = tb;
@@ -88,6 +95,12 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     tb->setStyleSheet(QStringLiteral(
         "QToolBar#navigationToolbar { border: none; spacing: 4px; padding: 6px 4px;"
         " background: palette(window); }"
+        "QLineEdit#folderSearch { border: 1px solid transparent; border-radius: 14px;"
+        " padding: 5px 10px; background: palette(alternate-base); }"
+        "QLineEdit#folderSearch:focus { border-color: palette(highlight); }"
+        "QToolButton#createButton { border-radius: 14px; padding: 5px 10px;"
+        " background: palette(highlight); color: palette(highlighted-text); }"
+        "QToolButton#createButton:disabled { background: palette(button); color: palette(text); }"
         "QWidget#breadcrumbBar, QWidget#viewButtons { border-radius: 14px;"
         " background: palette(alternate-base); }"
         "QWidget#viewButtons QToolButton { border: 1px solid transparent; border-radius: 11px;"
@@ -161,6 +174,41 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     tb->addWidget(m_pathContainer);
     m_pathBar->installEventFilter(this);
 
+    m_searchEdit = new QLineEdit(tb);
+    m_searchEdit->setObjectName(QStringLiteral("folderSearch"));
+    m_searchEdit->setAccessibleName(tr("Buscar na pasta atual"));
+    m_searchEdit->setPlaceholderText(tr("Buscar"));
+    m_searchEdit->setClearButtonEnabled(true);
+    m_searchEdit->setFixedWidth(180);
+    m_searchEdit->addAction(icon("system-search", QStyle::SP_FileDialogContentsView),
+                           QLineEdit::LeadingPosition);
+    m_searchWidgetAction = tb->addWidget(m_searchEdit);
+    connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (auto *tab = currentTab())
+            tab->setFolderFilter(text);
+    });
+
+    m_searchAct = new QAction(tr("Buscar na pasta…"), this);
+    m_searchAct->setShortcut(QKeySequence::Find);
+    addAction(m_searchAct);
+    connect(m_searchAct, &QAction::triggered, this, [this] {
+        auto *tab = currentTab();
+        if (!tab || tab->isVirtualRoute())
+            return;
+        if (m_searchEdit->isVisible()) {
+            m_searchEdit->setFocus();
+            m_searchEdit->selectAll();
+            return;
+        }
+        bool ok = false;
+        const QString query = QInputDialog::getText(this, tr("Buscar na pasta"),
+            tr("Nome do arquivo ou pasta:"), QLineEdit::Normal, tab->folderFilter(), &ok);
+        if (ok && currentTab() == tab) {
+            tab->setFolderFilter(query);
+            syncToolbar();
+        }
+    });
+
     m_viewMenuButton = new QToolButton(tb);
     m_viewMenuButton->setObjectName(QStringLiteral("viewMenuButton"));
     m_viewMenuButton->setText(tr("Visualização"));
@@ -202,6 +250,19 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     }
     m_viewButtonsAction = tb->addWidget(viewButtons);
     tb->addWidget(m_viewMenuButton);
+    auto *createButton = new QToolButton(tb);
+    createButton->setObjectName(QStringLiteral("createButton"));
+    createButton->setText(tr("+ Novo"));
+    createButton->setAccessibleName(tr("Novo"));
+    createButton->setPopupMode(QToolButton::InstantPopup);
+    m_createMenu = new QMenu(createButton);
+    createButton->setMenu(m_createMenu);
+    connect(m_createMenu, &QMenu::aboutToShow, this, [this] {
+        m_createMenu->clear();
+        if (auto *tab = currentTab(); tab && !tab->isVirtualRoute())
+            tab->populateNewMenu(m_createMenu);
+    });
+    m_createWidgetAction = tb->addWidget(createButton);
     m_previewAct = tb->addAction(QIcon::fromTheme("view-preview"), tr("Painel de pré-visualização (F11)"));
     m_previewAct->setCheckable(true);
     m_previewAct->setShortcut(QKeySequence(Qt::Key_F11));
@@ -227,6 +288,8 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     connect(m_operationsAct, &QAction::toggled, this, [this](bool visible) {
         if (auto *panel = qobject_cast<QDockWidget *>(m_operations.panelWidget()))
             panel->setVisible(visible);
+        if (visible)
+            positionOperationsPanel();
     });
     if (auto *panel = qobject_cast<QDockWidget *>(m_operations.panelWidget())) {
         // Fechar o dock pelo botão próprio também desmarca a ação; setChecked
@@ -317,6 +380,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_viewMenu->addAction(m_previewAct);
     m_viewMenu->addSeparator();
     m_viewMenu->addAction(m_operationsAct);
+    m_viewMenu->addAction(m_searchAct);
     m_viewMenu->addSeparator();
     m_viewMenu->addAction(m_zoomOutAct);
     m_viewMenu->addAction(m_zoomInAct);
@@ -453,6 +517,13 @@ FileTab *MainWindow::addTab(const QString &path)
     tab->setRecentesModel(m_recentes.model());
     tab->setRecentesManager(&m_recentes);
     tab->setOperationsEnabled(true);
+    auto *operationsPanel = static_cast<OperationsPanel *>(m_operations.panelWidget());
+    connect(tab, &FileTab::archiveStarted, this,
+            [this, operationsPanel](QProcess *process, const QString &caption, std::function<void()> cancel) {
+                operationsPanel->addArchive(process, caption, std::move(cancel));
+                m_operationsAct->setChecked(true);
+            });
+    connect(tab, &FileTab::archiveFinished, operationsPanel, &OperationsPanel::finishArchive);
     connect(tab, &FileTab::operationRequested, this,
             [this](const FileOps::Request &request) {
                 const quint64 id = m_operations.start(request);
@@ -531,6 +602,14 @@ void MainWindow::syncToolbar()
     m_back->setEnabled(t->canGoBack());
     m_forward->setEnabled(t->canGoForward());
     m_up->setEnabled(!t->isVirtualRoute());
+    m_searchAct->setEnabled(!t->isVirtualRoute());
+    m_createWidgetAction->setEnabled(!t->isVirtualRoute());
+    {
+        const QSignalBlocker blocker(m_searchEdit);
+        m_searchEdit->setText(t->folderFilter());
+        m_searchEdit->setPlaceholderText(tr("Buscar em %1").arg(QDir(t->currentDirectory()).dirName()));
+    }
+    m_searchWidgetAction->setVisible(width() >= 960 && !t->isVirtualRoute());
     m_pathEdit->setText(t->currentPath());
     setWindowTitle(QStringLiteral("%1 — Prisma")
                        .arg(t->isHome() ? tr("Início")
@@ -550,14 +629,15 @@ void MainWindow::syncToolbarActions()
 
     const bool compact = m_ui.preset == UiPreset::Compact || narrow;
     m_viewButtonsAction->setVisible(!compact);
-    const bool showNew = m_ui.preset != UiPreset::Compact && !narrow;
+    m_searchWidgetAction->setVisible(width() >= 960 && m_searchAct->isEnabled());
+    m_createWidgetAction->setVisible(!compact);
     const bool showExtras = m_ui.preset == UiPreset::Advanced && !narrow;
 
     struct Rule { QAction *action; bool visible; };
     const Rule rules[] = {
         {m_previewAct, showExtras}, {m_hiddenAct, showExtras},
         {m_zoomInAct, showExtras}, {m_zoomOutAct, showExtras}, {m_zoomResetAct, showExtras},
-        {m_newTabAct, showNew},
+        {m_newTabAct, false},
     };
     for (const Rule &rule : rules) {
         if (!rule.action)
@@ -801,6 +881,7 @@ void MainWindow::rebuildBreadcrumb()
         connect(b, &QToolButton::clicked, this,
                 [this, b] { navigateBreadcrumb(b->property("path").toString()); });
         m_pathLayout->addWidget(b);
+        m_pathLayout->addStretch();
         return;
     }
 
@@ -815,6 +896,7 @@ void MainWindow::rebuildBreadcrumb()
         connect(b, &QToolButton::clicked, this,
                 [this, b] { navigateBreadcrumb(b->property("path").toString()); });
         m_pathLayout->addWidget(b);
+        m_pathLayout->addStretch();
         return;
     }
 
@@ -833,7 +915,8 @@ void MainWindow::rebuildBreadcrumb()
         b->setObjectName(QStringLiteral("breadcrumbButton"));
         b->setProperty("path", s.path);
         b->setToolTip(s.path);
-        b->setText(elideMiddle(s.label, 90));
+        const QString segment = elideMiddle(s.label, 90);
+        b->setText(s.path == segments.constLast().path ? segment : segment + QStringLiteral("  ›"));
         b->setAutoRaise(true);
         b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         connect(b, &QToolButton::clicked, this,
@@ -928,9 +1011,21 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     return QMainWindow::eventFilter(watched, event);
 }
 
+void MainWindow::positionOperationsPanel()
+{
+    auto *panel = static_cast<OperationsPanel *>(m_operations.panelWidget());
+    const QRect area = centralWidget()->geometry().adjusted(8, 8, -8, -8);
+    const int w = qMin(420, area.width());
+    const int h = qMin(qMin(panel->preferredHeight(w), 360), area.height());
+    panel->setGeometry(area.right() - w + 1, area.bottom() - h + 1, w, h);
+    panel->raise();
+}
+
 void MainWindow::resizeEvent(QResizeEvent *e)
 {
     QMainWindow::resizeEvent(e);
+    if (m_operations.panelWidget()->isVisible())
+        positionOperationsPanel();
     syncToolbarActions();
     rebuildBreadcrumb();
 }

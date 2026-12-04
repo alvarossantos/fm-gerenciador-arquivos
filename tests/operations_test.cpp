@@ -13,6 +13,7 @@
 #include <QMainWindow>
 #include <QMimeData>
 #include <QPointer>
+#include <QProcess>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QStorageInfo>
@@ -215,6 +216,7 @@ private slots:
     void twoBatchesOneWaitingConflictOtherCompletes();
     void panelAnswerSkipAndPanelCancelWakeWorker();
     void panelAllowsOneAnswerPerConflictQuestion();
+    void panelCancelsArchiveAndShowsItsResult();
     void clipboardClaimsSkipSecondMoveBatch();
     void cleanupWaitsForThreadTerminationBeforeDestroyingWorker();
     void batchFinishedSlotCanRestartSameSource();
@@ -2816,12 +2818,11 @@ void OperationsTest::panelAllowsOneAnswerPerConflictQuestion()
             QThread::msleep(1);
     });
     const auto resetHook = qScopeGuard([] { setConflictPendingHookForTests({}); });
+    OperationsManager manager;
     const auto releaseAll = qScopeGuard([&] {
         releaseFirst.store(true);
         releaseSecond.store(true);
     });
-
-    OperationsManager manager;
     auto *panel = qobject_cast<OperationsPanel *>(manager.panelWidget());
     QVERIFY(panel != nullptr);
 
@@ -2838,6 +2839,10 @@ void OperationsTest::panelAllowsOneAnswerPerConflictQuestion()
     auto *skip = panel->findChild<QAbstractButton *>(QStringLiteral("conflictSkip-1"));
     QVERIFY(skip != nullptr);
     QVERIFY(skip->isEnabled());
+    const auto details = panel->findChildren<QLabel *>(QStringLiteral("conflictMetadata"));
+    QCOMPARE(details.size(), 2);
+    QTRY_VERIFY(details.at(0)->text().startsWith(QStringLiteral("Existente\n")));
+    QVERIFY(details.at(1)->text().startsWith(QStringLiteral("Novo\n")));
     skip->click();
     QCOMPARE(answerSpy.count(), 1);
     QVERIFY(!skip->isEnabled());
@@ -2858,6 +2863,28 @@ void OperationsTest::panelAllowsOneAnswerPerConflictQuestion()
     QCOMPARE(results.at(1).status, FileOps::Status::Skipped);
     QCOMPARE(fileContents(dstA), QByteArray("destino-a"));
     QCOMPARE(fileContents(dstB), QByteArray("destino-b"));
+}
+
+void OperationsTest::panelCancelsArchiveAndShowsItsResult()
+{
+    OperationsPanel panel;
+    QProcess process;
+    int requests = 0;
+    panel.addArchive(&process, QStringLiteral("Compactando para projeto.zip"), [&requests] { ++requests; });
+    const auto buttons = panel.findChildren<QAbstractButton *>();
+    const auto cancel = std::find_if(buttons.begin(), buttons.end(), [](const QAbstractButton *button) {
+        return button->text() == QStringLiteral("Cancelar");
+    });
+    QVERIFY(cancel != buttons.end());
+    (*cancel)->click();
+    (*cancel)->click();
+    QCOMPARE(requests, 1);
+
+    panel.finishArchive(&process, QStringLiteral("Compactação cancelada"));
+    QVERIFY((*cancel)->isHidden());
+    const auto *status = panel.findChild<QLabel *>(QStringLiteral("operationStatus"));
+    QVERIFY(status);
+    QCOMPARE(status->text(), QStringLiteral("Compactação cancelada"));
 }
 
 void OperationsTest::clipboardClaimsSkipSecondMoveBatch()

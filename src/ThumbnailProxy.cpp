@@ -28,13 +28,25 @@ ThumbnailProxy::~ThumbnailProxy()
 
 QVariant ThumbnailProxy::headerData(int section, Qt::Orientation orientation, int role) const
 {
-    if (orientation == Qt::Horizontal && role == Qt::TextAlignmentRole && section >= 1 && section <= 3)
-        return QVariant(Qt::AlignRight | Qt::AlignVCenter);
+    if (orientation == Qt::Horizontal && section >= 0 && section <= 3) {
+        if (role == Qt::TextAlignmentRole && section >= 1)
+            return QVariant(Qt::AlignRight | Qt::AlignVCenter);
+        if (role == Qt::DisplayRole) {
+            switch (section) {
+            case 0: return tr("Nome");
+            case 1: return tr("Tamanho");
+            case 2: return tr("Tipo");
+            case 3: return tr("Modificado em");
+            }
+        }
+    }
     return QIdentityProxyModel::headerData(section, orientation, role);
 }
 
 QVariant ThumbnailProxy::data(const QModelIndex &index, int role) const
 {
+    if (role == FolderRole)
+        return m_fs->isDir(mapToSource(index));
     if (role != Qt::DecorationRole || index.column() != 0)
         return QIdentityProxyModel::data(index, role);
 

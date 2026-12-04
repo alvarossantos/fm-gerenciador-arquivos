@@ -54,6 +54,7 @@
 #include "FavoritesModel.h"
 #include "FileTab.h"
 #include "PropertiesDialog.h"
+#include "RecentesModel.h"
 #include "ThumbnailProxy.h"
 #include "UiPreferences.h"
 
@@ -91,7 +92,7 @@ QAction *actionNamed(QMenu *menu, const QString &text)
     if (!menu)
         return nullptr;
     for (QAction *a : menu->actions())
-        if (a->text() == text)
+        if (a->text() == text || a->text().section(QLatin1Char('\t'), 0, 0) == text)
             return a;
     return nullptr;
 }
@@ -532,6 +533,7 @@ private slots:
     void compressSuccessPublishesTemporaryArchive();
     void compressFailureRemovesTemporaryArchive();
     void compressCancelRemovesTemporaryArchive();
+    void compressUsesOperationsPanelControllerWithoutDialog();
     void compressCollisionBeforeStartPreservesExistingFile();
     void compressCollisionDuringRunPreservesExistingFile();
     void compressPublishFailureReportsErrno();
@@ -560,6 +562,8 @@ private slots:
     void gridLegendToggleWithoutHeightChangeRequestsRepaint();
     void viewRefinementsAreApplied();
     void gridCardUsesItsFullCellForSelection();
+    void folderFilterMatchesFilesAndDirectoriesInBothViews();
+    void homeRecentesUsesSharedHistory();
     void listSelectionStaysContinuousBetweenColumns();
     void zoomResetRestoresInitialSizes();
     void sizeColumnCellsAreRightAligned();
@@ -1107,19 +1111,18 @@ void FileTabTest::contextMenuCompositionByTarget()
         QStringLiteral("Propriedades da pasta")
     };
     const QStringList fileExpected{
-        QStringLiteral("Abrir"), QStringLiteral("Abrir com…"), QStringLiteral("Copiar caminho"),
-        QStringLiteral("Novo"), QStringLiteral("Copiar"), QStringLiteral("Recortar"),
-        QStringLiteral("Colar"), QStringLiteral("Renomear"), QStringLiteral("Mover para a lixeira"),
-        QStringLiteral("Excluir permanentemente"), QStringLiteral("Compactar…"),
+        QStringLiteral("Abrir"), QStringLiteral("Abrir com…"), QStringLiteral("Copiar"),
+        QStringLiteral("Recortar"), QStringLiteral("Copiar caminho"), QStringLiteral("Colar"),
+        QStringLiteral("Novo"), QStringLiteral("Compactar…"), QStringLiteral("Renomear"),
+        QStringLiteral("Mover para a lixeira"), QStringLiteral("Excluir permanentemente"),
         QStringLiteral("Propriedades")
     };
     const QStringList dirExpected{
         QStringLiteral("Abrir"), QStringLiteral("Abrir em nova aba"),
-        QStringLiteral("Abrir terminal nesta pasta"), QStringLiteral("Copiar caminho"),
-        QStringLiteral("Novo"), QStringLiteral("Copiar"), QStringLiteral("Recortar"),
-        QStringLiteral("Colar"), QStringLiteral("Renomear"), QStringLiteral("Mover para a lixeira"),
-        QStringLiteral("Excluir permanentemente"), QStringLiteral("Compactar…"),
-        QStringLiteral("Propriedades")
+        QStringLiteral("Abrir terminal nesta pasta"), QStringLiteral("Copiar"), QStringLiteral("Recortar"),
+        QStringLiteral("Copiar caminho"), QStringLiteral("Colar"), QStringLiteral("Novo"),
+        QStringLiteral("Compactar…"), QStringLiteral("Renomear"), QStringLiteral("Mover para a lixeira"),
+        QStringLiteral("Excluir permanentemente"), QStringLiteral("Propriedades")
     };
     const QStringList manyExpected{
         QStringLiteral("Copiar"), QStringLiteral("Recortar"), QStringLiteral("Copiar caminhos"),
@@ -1154,8 +1157,9 @@ void FileTabTest::contextMenuCompositionByTarget()
     const QModelIndex zipNow = findRowNamed(view, QStringLiteral("arquivo.zip"));
     QVERIFY(zipNow.isValid());
     QStringList archiveExpected = fileExpected;
-    archiveExpected.insert(archiveExpected.size() - 1, QStringLiteral("Extrair aqui"));
-    archiveExpected.insert(archiveExpected.size() - 1, QStringLiteral("Extrair em pasta própria"));
+    const int afterCompress = archiveExpected.indexOf(QStringLiteral("Compactar…")) + 1;
+    archiveExpected.insert(afterCompress, QStringLiteral("Extrair aqui"));
+    archiveExpected.insert(afterCompress + 1, QStringLiteral("Extrair em pasta própria"));
     verify(capture(zipNow), archiveExpected, "arquivo compactado");
 }
 
@@ -2485,6 +2489,44 @@ void FileTabTest::compressCancelRemovesTemporaryArchive()
     QTRY_COMPARE_WITH_TIMEOUT(status,QString("Compactação cancelada"),5000); QVERIFY(!QFileInfo::exists(QDir(root).filePath("pacote.zip"))); QVERIFY(tempArchives(root).isEmpty());
 }
 
+void FileTabTest::compressUsesOperationsPanelControllerWithoutDialog()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QDir root(dir.path());
+    QFile source(root.filePath(QStringLiteral("alpha.txt")));
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    source.write("conteúdo");
+    source.close();
+    const QString bin = root.filePath(QStringLiteral("bin"));
+    installFakeBsdtar(bin, QStringLiteral("slow"));
+    const auto path = setTestEnv("PATH", bin.toUtf8() + ":" + qgetenv("PATH"));
+
+    FileTab tab(dir.path());
+    tab.setOperationsEnabled(true);
+    std::function<void()> cancel;
+    connect(&tab, &FileTab::archiveStarted, &tab,
+            [&](QProcess *, const QString &caption, const std::function<void()> &callback) {
+                if (caption.contains(QStringLiteral("pacote.zip")))
+                    cancel = callback;
+            });
+    QSignalSpy finished(&tab, &FileTab::archiveFinished);
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    auto *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    QTRY_VERIFY(findRowNamed(view, QStringLiteral("alpha.txt")).isValid());
+    triggerCompress(view, QStringLiteral("alpha.txt"), QStringLiteral("pacote.zip"));
+
+    QVERIFY(cancel);
+    QVERIFY(!tab.findChild<QProgressDialog *>());
+    cancel();
+    QTRY_COMPARE(finished.count(), 1);
+    QCOMPARE(finished.constFirst().at(1).toString(), QStringLiteral("Compactação cancelada"));
+    QVERIFY(tempArchives(dir.path()).isEmpty());
+    QVERIFY(!root.exists(QStringLiteral("pacote.zip")));
+}
+
 void FileTabTest::compressCollisionBeforeStartPreservesExistingFile()
 {
     QTemporaryDir dir; QVERIFY(dir.isValid()); const QString root=QDir(dir.path()).filePath("root"); QDir().mkpath(root);
@@ -3496,6 +3538,82 @@ void FileTabTest::listSelectionStaysContinuousBetweenColumns()
     const QImage image = tree->viewport()->grab().toImage();
     QCOMPARE(image.pixelColor(name.right(), name.top() + 2), QColor(QStringLiteral("#392919")));
     QCOMPARE(image.pixelColor(size.left(), size.top() + 2), QColor(QStringLiteral("#392919")));
+}
+
+void FileTabTest::folderFilterMatchesFilesAndDirectoriesInBothViews()
+{
+    QTemporaryDir dir;
+    const QDir root(dir.path());
+    QVERIFY(dir.isValid());
+    QVERIFY(root.mkdir(QStringLiteral("Relatorio antigo")));
+    for (const auto &name : {QStringLiteral("Relatorio[1].txt"), QStringLiteral("outro.txt")}) {
+        QFile file(root.filePath(name));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+    }
+
+    FileTab tab(dir.path());
+    auto *tree = tab.findChild<QTreeView *>(QStringLiteral("fileList"));
+    auto *grid = tab.findChild<QListView *>(QStringLiteral("fileIcons"));
+    QVERIFY(tree && grid);
+    const auto visible = [tree, grid](bool icons) {
+        QStringList names;
+        const QModelIndex root = tree->rootIndex();
+        for (int row = 0; row < tree->model()->rowCount(root); ++row) {
+            if (!(icons ? grid->isRowHidden(row) : tree->isRowHidden(row, root)))
+                names << tree->model()->index(row, 0, root).data().toString();
+        }
+        return names;
+    };
+    QTRY_COMPARE(visible(false).size(), 3);
+    tab.setFolderFilter(QStringLiteral("RELATORIO"));
+    QCOMPARE(visible(false).size(), 2);
+    QCOMPARE(visible(true), visible(false));
+    tab.setFolderFilter(QStringLiteral("[1]"));
+    QCOMPARE(visible(false), QStringList{QStringLiteral("Relatorio[1].txt")});
+
+    // Operações sobre a seleção devem ignorar itens ocultos pela busca.
+    tab.resize(800, 500);
+    tab.show();
+    tree->selectAll();
+    QStringList menuSelection;
+    setContextMenuHookForTests([&](QMenu *, const QStringList &paths) {
+        menuSelection = paths;
+        QTimer::singleShot(0, [] { closePopups(); });
+    });
+    const auto reset = qScopeGuard([] { setContextMenuHookForTests({}); });
+    const QModelIndex match = findRowNamed(tree, QStringLiteral("Relatorio[1].txt"));
+    QVERIFY(match.isValid());
+    openContextMenu(tree, match);
+    QCOMPARE(menuSelection, QStringList{root.filePath(QStringLiteral("Relatorio[1].txt"))});
+
+    tab.refreshModel();
+    QTRY_COMPARE(visible(false), QStringList{QStringLiteral("Relatorio[1].txt")});
+    QCOMPARE(tab.folderFilter(), QStringLiteral("[1]"));
+    QVERIFY(tab.goTo(root.filePath(QStringLiteral("Relatorio antigo"))));
+    QVERIFY(tab.folderFilter().isEmpty());
+}
+
+void FileTabTest::homeRecentesUsesSharedHistory()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QDir root(dir.path());
+    QSettings settings(root.filePath(QStringLiteral("recentes.ini")), QSettings::IniFormat);
+    RecentesModel recent(&settings);
+    QVector<RecentEntry> entries;
+    for (int index = 0; index < 6; ++index)
+        entries.append({root.filePath(QStringLiteral("arquivo-%1.txt").arg(index)), dir.path(), index + 1});
+    recent.setItems(entries);
+
+    FileTab tab(FileTab::HomeRoute);
+    tab.setRecentesModel(&recent);
+    auto *preview = tab.findChild<QListWidget *>(QStringLiteral("homeRecentes"));
+    QVERIFY(preview);
+    QCOMPARE(preview->count(), 5);
+    QCOMPARE(preview->item(0)->data(Qt::UserRole).toString(), entries.constFirst().path);
+    QVERIFY(preview->item(0)->text().contains(QStringLiteral("indisponível")));
+    recent.setItems({});
+    QCOMPARE(preview->count(), 0);
 }
 
 void FileTabTest::zoomResetRestoresInitialSizes()
