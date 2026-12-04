@@ -1,0 +1,18 @@
+<RCC>
+  <qresource prefix="/">
+    <file>icons/files.svg</file>
+    <file>icons/back.svg</file>
+    <file>icons/forward.svg</file>
+    <file>icons/up.svg</file>
+    <file>icons/view.svg</file>
+    <file>icons/list.svg</file>
+    <file>icons/grid.svg</file>
+    <file>icons/preview.svg</file>
+    <file>icons/hidden.svg</file>
+    <file>icons/zoom-in.svg</file>
+    <file>icons/zoom-out.svg</file>
+    <file>icons/zoom-reset.svg</file>
+    <file>icons/new-tab.svg</file>
+    <file>icons/new-window.svg</file>
+  </qresource>
+</RCC>

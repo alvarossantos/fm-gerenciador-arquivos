@@ -1,7 +1,7 @@
 # Prisma — Gerenciador de arquivos
 
 ## Dependências (Arch/CachyOS)
-    sudo pacman -S qt6-base cmake libarchive      # libarchive fornece o bsdtar
+    sudo pacman -S qt6-base qt6-svg cmake libarchive   # qt6-svg: ícones; libarchive: bsdtar
 
 ## Compilar e rodar
     cmake -B build -DCMAKE_BUILD_TYPE=Release
