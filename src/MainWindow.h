@@ -71,6 +71,7 @@ private:
     void refreshToolbarIcons();
     void onThemeApplied();
     void syncToolbarActions();
+    void positionOperationsPanel();
     void syncSortActions();
     void navigateBreadcrumb(const QString &path);
     void rebuildBreadcrumb();
@@ -84,11 +85,17 @@ private:
 
     QTabWidget *m_tabs;
     QWidget *m_pathContainer;
-    QWidget *m_pathBar;
+    QWidget *m_pathBar = nullptr;
     QHBoxLayout *m_pathLayout;
     QLineEdit *m_pathEdit;
+    QLineEdit *m_searchEdit = nullptr;
+    QMenu *m_createMenu = nullptr;
+    QAction *m_searchWidgetAction = nullptr;
+    QAction *m_searchAct = nullptr;
+    QAction *m_createWidgetAction = nullptr;
     QToolButton *m_overflow;
     QToolBar *m_toolbar = nullptr;
+    QAction *m_viewButtonsAction = nullptr;
     QAction *m_back, *m_forward, *m_up;
     QAction *m_listAct, *m_iconsAct, *m_previewAct, *m_hiddenAct;
     QActionGroup *m_viewModeGroup;
