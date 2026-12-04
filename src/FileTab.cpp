@@ -42,7 +42,10 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QProgressDialog>
+#include <QResizeEvent>
 #include <QShortcut>
+#include <QPainterPath>
+#include <QPixmapCache>
 #include <QGuiApplication>
 #include <QSignalBlocker>
 #include <QSplitter>
@@ -53,6 +56,7 @@
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QTreeView>
+#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -96,6 +100,118 @@ void FileTab::compactMenuSeparators(QMenu *menu) const
     }
 }
 
+namespace {
+
+QIcon folderGlyph(const QColor &color)
+{
+    const QString key = QStringLiteral("prisma-folder-%1").arg(color.rgba());
+    QPixmap pixmap;
+    if (!QPixmapCache::find(key, &pixmap)) {
+        pixmap = QPixmap(144, 144);
+        pixmap.fill(Qt::transparent);
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.scale(6, 6);
+        QPainterPath outline;
+        outline.moveTo(4, 5);
+        outline.lineTo(9, 5);
+        outline.lineTo(12, 8);
+        outline.lineTo(20, 8);
+        outline.quadTo(22, 8, 22, 10);
+        outline.lineTo(22, 18);
+        outline.quadTo(22, 20, 20, 20);
+        outline.lineTo(4, 20);
+        outline.quadTo(2, 20, 2, 18);
+        outline.lineTo(2, 7);
+        outline.quadTo(2, 5, 4, 5);
+        painter.fillPath(outline, color);
+        painter.end();
+        QPixmapCache::insert(key, pixmap);
+    }
+    return QIcon(pixmap);
+}
+
+constexpr int RecentPathCaptionRole = Qt::UserRole + 10;
+constexpr int RecentTimeRole = Qt::UserRole + 11;
+
+QString recentAge(qint64 timestamp)
+{
+    if (timestamp <= 0)
+        return {};
+    const QDateTime opened = QDateTime::fromMSecsSinceEpoch(timestamp);
+    const qint64 minutes = opened.secsTo(QDateTime::currentDateTime()) / 60;
+    if (minutes < 1)
+        return QObject::tr("Agora");
+    if (minutes < 60)
+        return QObject::tr("há %1 min").arg(minutes);
+    if (minutes < 24 * 60)
+        return QObject::tr("há %1 h").arg(minutes / 60);
+    if (opened.date().daysTo(QDate::currentDate()) == 1)
+        return QObject::tr("ontem");
+    return QLocale().toString(opened.date(), QLocale::ShortFormat);
+}
+
+class HomeRecentDelegate : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        if (option.rect.width() < 295) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        const QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
+        const QRect region = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, opt.widget)
+                                 .adjusted(2, 0, -10, 0);
+        opt.text.clear();
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+
+        const bool selected = opt.state.testFlag(QStyle::State_Selected);
+        const bool unavailable = opt.font.strikeOut();
+        const auto primary = opt.palette.color(selected ? QPalette::HighlightedText : QPalette::Text);
+        const auto secondary = selected ? primary : opt.palette.color(QPalette::PlaceholderText);
+        const QFontMetrics metrics(opt.font);
+        const int nameWidth = region.width() * 53 / 100;
+        const int timeWidth = qMin(130, region.width() / 4);
+        const QRect name(region.left(), region.top(), nameWidth - 12, region.height());
+        const QRect folder(region.left() + nameWidth, region.top(), region.width() - nameWidth - timeWidth - 8,
+                           region.height());
+        const QRect time(region.right() - timeWidth + 1, region.top(), timeWidth, region.height());
+        const QString fileName = QFileInfo(index.data(Qt::UserRole).toString()).fileName();
+
+        painter->save();
+        painter->setFont(opt.font);
+        painter->setPen(unavailable && !selected ? secondary : primary);
+        painter->drawText(name, Qt::AlignVCenter | Qt::TextSingleLine, metrics.elidedText(fileName, Qt::ElideMiddle, name.width()));
+        QFont detail = opt.font;
+        detail.setStrikeOut(false);
+        painter->setFont(detail);
+        painter->setPen(secondary);
+        painter->drawText(folder, Qt::AlignVCenter | Qt::TextSingleLine, QFontMetrics(detail).elidedText(
+            index.data(RecentPathCaptionRole).toString(), Qt::ElideMiddle, folder.width()));
+        const QString stamp = unavailable ? QObject::tr("Indisponível") : index.data(RecentTimeRole).toString();
+        if (unavailable && !selected) {
+            QRect chip = time;
+            chip.setLeft(chip.right() - QFontMetrics(detail).horizontalAdvance(stamp) - 14);
+            chip.adjust(0, 5, 4, -5);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(opt.palette.color(QPalette::Button));
+            painter->drawRoundedRect(chip, 7, 7);
+            painter->setPen(primary);
+            painter->drawText(chip, Qt::AlignCenter, stamp);
+        } else {
+            painter->drawText(time, Qt::AlignRight | Qt::AlignVCenter, stamp);
+        }
+        painter->restore();
+    }
+};
+
+} // namespace
+
 class DensityDelegate : public QStyledItemDelegate
 {
 public:
@@ -109,6 +225,16 @@ public:
         QSize hint = QStyledItemDelegate::sizeHint(option, index);
         hint.setHeight(m_height);
         return hint;
+    }
+
+protected:
+    void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
+    {
+        QStyledItemDelegate::initStyleOption(option, index);
+        if (index.column() == 0 && index.data(ThumbnailProxy::FolderRole).toBool())
+            option->icon = folderGlyph(option->palette.color(QPalette::Link));
+        if (index.column() > 0 && !option->state.testFlag(QStyle::State_Selected))
+            option->palette.setColor(QPalette::Text, option->palette.color(QPalette::PlaceholderText));
     }
 
 private:
@@ -133,48 +259,87 @@ public:
     void paint(QPainter *painter, const QStyleOptionViewItem &option,
                const QModelIndex &index) const override
     {
-        const int lines = legendLines();
-        QStyleOptionViewItem opt = option;
-        if (lines > 0)
-            opt.rect.adjust(0, 0, 0, -lines * QFontMetrics(opt.font).height());
-        QStyledItemDelegate::paint(painter, opt, index);
-        if (lines == 0)
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        const QRect card = opt.rect.adjusted(4, 4, -4, -4);
+        if (card.isEmpty())
             return;
 
+        const bool selected = opt.state.testFlag(QStyle::State_Selected);
+        const bool hovered = opt.state.testFlag(QStyle::State_MouseOver);
+        const bool focused = opt.state.testFlag(QStyle::State_HasFocus);
+        const QColor accent = opt.palette.color(QPalette::Highlight);
+        const QColor surface = opt.palette.color(hovered ? QPalette::Button : QPalette::AlternateBase);
+        const QColor text = opt.palette.color(QPalette::Text);
+        const int lineHeight = QFontMetrics(opt.font).height();
+
         painter->save();
-        QRect legendRect = option.rect;
-        legendRect.setTop(legendRect.bottom() + 1 - lines * QFontMetrics(option.font).height());
-        if (option.state & QStyle::State_Selected)
-            painter->fillRect(legendRect, option.palette.color(QPalette::Highlight));
-        painter->setFont(option.font);
-        painter->setPen(option.palette.color(option.state & QStyle::State_Selected
-                                                 ? QPalette::HighlightedText : QPalette::Text));
-        if (m_size) {
-            drawLine(painter, legendRect, index.siblingAtColumn(1).data(Qt::DisplayRole).toString());
-            legendRect.translate(0, QFontMetrics(option.font).height());
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setClipRect(opt.rect, Qt::IntersectClip);
+        painter->setPen(selected || focused ? QPen(accent) : QPen(Qt::NoPen));
+        if (selected) {
+            // Mantém a seleção próxima da superfície em temas claros e escuros.
+            const QColor base = opt.palette.color(QPalette::AlternateBase);
+            painter->setBrush(QColor::fromRgbF((base.redF() * 4 + accent.redF()) / 5,
+                                               (base.greenF() * 4 + accent.greenF()) / 5,
+                                               (base.blueF() * 4 + accent.blueF()) / 5));
+        } else {
+            painter->setBrush(surface);
         }
-        if (m_date)
-            drawLine(painter, legendRect, index.siblingAtColumn(3).data(Qt::DisplayRole).toString());
+        painter->drawRoundedRect(QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+
+        const QRect content = card.adjusted(8, 8, -8, -8);
+        const int iconHeight = qMax(0, content.height() - (1 + legendLines()) * lineHeight - 6);
+        const QSize iconSize = opt.decorationSize.boundedTo(QSize(content.width(), iconHeight));
+        QRect iconRect(QPoint(), iconSize);
+        iconRect.moveCenter(QPoint(content.center().x(), content.top() + iconHeight / 2));
+        const bool folder = index.data(ThumbnailProxy::FolderRole).toBool();
+        const QIcon glyph = folder ? folderGlyph(opt.palette.color(QPalette::Link)) : opt.icon;
+        if (!iconRect.isEmpty())
+            glyph.paint(painter, iconRect, Qt::AlignCenter,
+                           opt.state.testFlag(QStyle::State_Enabled) ? QIcon::Normal : QIcon::Disabled);
+
+        painter->setFont(opt.font);
+        painter->setPen(text);
+        QRect line(content.left(), content.top() + iconHeight + 6, content.width(), lineHeight);
+        drawLine(painter, line, opt.text, Qt::ElideMiddle);
+        painter->setPen(selected ? text : opt.palette.color(QPalette::PlaceholderText));
+        if (m_size) {
+            line.translate(0, lineHeight);
+            drawLine(painter, line, index.siblingAtColumn(1).data(Qt::DisplayRole).toString());
+        }
+        if (m_date) {
+            line.translate(0, lineHeight);
+            drawLine(painter, line, index.siblingAtColumn(3).data(Qt::DisplayRole).toString());
+        }
+        if (focused) {
+            QPen focusPen(text);
+            focusPen.setStyle(Qt::DashLine);
+            painter->setPen(focusPen);
+            painter->setBrush(Qt::NoBrush);
+            painter->drawRoundedRect(card.adjusted(3, 3, -3, -3), 9, 9);
+        }
         painter->restore();
     }
 
     QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
+        const auto *view = qobject_cast<const QListView *>(option.widget);
+        if (view && view->gridSize().isValid())
+            return view->gridSize();
         QSize hint = QStyledItemDelegate::sizeHint(option, index);
-        if (const int lines = legendLines())
-            hint.setHeight(hint.height() + lines * QFontMetrics(option.font).height());
+        hint.rheight() += legendLines() * QFontMetrics(option.font).height();
         return hint;
     }
 
 private:
     int legendLines() const { return (m_size ? 1 : 0) + (m_date ? 1 : 0); }
 
-    static void drawLine(QPainter *painter, const QRect &rect, const QString &text)
+    static void drawLine(QPainter *painter, const QRect &rect, const QString &text,
+                         Qt::TextElideMode elideMode = Qt::ElideRight)
     {
-        if (text.isEmpty() || rect.isEmpty())
-            return;
-        const QString elided = painter->fontMetrics().elidedText(text, Qt::ElideRight, rect.width());
-        painter->drawText(rect, Qt::AlignHCenter | Qt::AlignTop | Qt::TextSingleLine, elided);
+        const QString elided = painter->fontMetrics().elidedText(text, elideMode, rect.width());
+        painter->drawText(rect, Qt::AlignCenter | Qt::TextSingleLine, elided);
     }
 
     bool m_size = false;
@@ -652,6 +817,8 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
 
     // ----- visão em detalhes -----
     m_tree = new QTreeView;
+    m_tree->setObjectName(QStringLiteral("fileList"));
+    m_tree->setStyleSheet(QStringLiteral("QTreeView#fileList::item:selected { border-radius: 0; }"));
     m_tree->setModel(m_proxy);
     m_tree->setRootIsDecorated(false);
     m_tree->setItemsExpandable(false);
@@ -662,8 +829,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_tree->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_tree->setEditTriggers(QAbstractItemView::EditKeyPressed);
     m_tree->setUniformRowHeights(true);
-    m_tree->setAlternatingRowColors(true);
-    m_densityDelegate = new DensityDelegate(28, m_tree);
+    m_densityDelegate = new DensityDelegate(32, m_tree);
     m_tree->setItemDelegate(m_densityDelegate);
     m_tree->setDragEnabled(true);
     m_tree->setAcceptDrops(true);
@@ -672,8 +838,8 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_tree->header()->setStretchLastSection(false);
     m_tree->setColumnWidth(1, 90);
-    m_tree->setColumnWidth(2, 130);
-    m_tree->setColumnWidth(3, 150);
+    m_tree->setColumnWidth(2, 175);
+    m_tree->setColumnWidth(3, 165);
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
 
     // ----- visão em ícones (miniaturas) -----
@@ -693,9 +859,9 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
         m_treeIconBase = QSize(pm, pm);
     }
     m_tree->setIconSize(m_treeIconBase);
-    m_icons->setSpacing(2);
-    m_icons->setWordWrap(true);
-    m_icons->setUniformItemSizes(false);
+    m_icons->setSpacing(0);
+    m_icons->setMouseTracking(true);
+    m_icons->setUniformItemSizes(true);
     m_gridLegendDelegate = new GridLegendDelegate(this);
     m_icons->setItemDelegate(m_gridLegendDelegate);
     m_icons->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -705,15 +871,17 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_icons->setDragDropMode(QAbstractItemView::DragDrop);
     m_icons->setDefaultDropAction(Qt::MoveAction);
     m_icons->setContextMenuPolicy(Qt::CustomContextMenu);
+    trackFolderFilterModel(m_proxy);
 
     m_stack = new QStackedWidget;
     m_stack->addWidget(m_tree);
     m_stack->addWidget(m_icons);
+    m_icons->installEventFilter(this);
     m_homePage = new QWidget;
     m_homePage->setObjectName(QStringLiteral("homePage"));
     auto *homeLayout = new QVBoxLayout(m_homePage);
-    homeLayout->setContentsMargins(16, 12, 16, 12);
-    homeLayout->setSpacing(8);
+    homeLayout->setContentsMargins(8, 16, 8, 16);
+    homeLayout->setSpacing(10);
     auto *homeTitle = new QLabel(tr("Início"), m_homePage);
     QFont titleFont = homeTitle->font();
     titleFont.setBold(true);
@@ -729,8 +897,11 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_homeLocations->setResizeMode(QListWidget::Adjust);
     m_homeLocations->setMovement(QListWidget::Static);
     m_homeLocations->setIconSize(QSize(24, 24));
-    m_homeLocations->setGridSize(QSize(150, 44));
-    m_homeLocations->setSpacing(6);
+    m_homeLocations->setGridSize(QSize(132, 78));
+    m_homeLocations->setItemDelegate(new GridLegendDelegate(m_homeLocations));
+    m_homeLocations->setSpacing(0);
+    m_homeLocations->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_homeLocations->setMaximumHeight(160);
     m_homeLocations->setFocusPolicy(Qt::StrongFocus);
     connect(m_homeLocations, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
         goTo(it->data(Qt::UserRole).toString());
@@ -739,9 +910,45 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_homeLocations->installEventFilter(this);
 
     homeLayout->addWidget(homeTitle);
+    auto *subtitle = new QLabel(tr("Acesse seus locais e continue de onde parou."), m_homePage);
+    subtitle->setWordWrap(true);
+    subtitle->setStyleSheet(QStringLiteral("color: palette(placeholder-text);"));
+    homeLayout->addWidget(subtitle);
     homeLayout->addWidget(locationsLabel);
-    homeLayout->addWidget(m_homeLocations);
+    homeLayout->addWidget(m_homeLocations, 1);
+
+    auto *recentHeader = new QHBoxLayout;
+    recentHeader->addWidget(new QLabel(tr("Recentes"), m_homePage));
+    recentHeader->addStretch();
+    m_homeClearRecentes = new QToolButton(m_homePage);
+    m_homeClearRecentes->setText(tr("Limpar recentes…"));
+    m_homeClearRecentes->setToolTip(tr("Limpar recentes…"));
+    m_homeClearRecentes->setAccessibleName(tr("Limpar recentes…"));
+    m_homeClearRecentes->setIcon(QIcon::fromTheme(QStringLiteral("edit-clear"),
+                                                style()->standardIcon(QStyle::SP_DialogResetButton)));
+    m_homeClearRecentes->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    m_homeClearRecentes->setAutoRaise(true);
+    connect(m_homeClearRecentes, &QToolButton::clicked, this, &FileTab::clearRecentes);
+    m_homeClearRecentes->setEnabled(false);
+    recentHeader->addWidget(m_homeClearRecentes);
+    homeLayout->addLayout(recentHeader);
+    m_homeRecentes = new QListWidget(m_homePage);
+    m_homeRecentes->setObjectName(QStringLiteral("homeRecentes"));
+    m_homeRecentes->setTextElideMode(Qt::ElideMiddle);
+    m_homeRecentes->setItemDelegate(new HomeRecentDelegate(m_homeRecentes));
+    m_homeRecentes->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_homeRecentes->setStyleSheet(QStringLiteral(
+        "QListWidget#homeRecentes::item { background: palette(alternate-base);"
+        " border-radius: 7px; padding: 6px 8px; }"
+        "QListWidget#homeRecentes::item:selected { background: palette(highlight);"
+        " color: palette(highlighted-text); }"));
+    m_homeRecentes->setSpacing(2);
+    connect(m_homeRecentes, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
+        openRecentFile(item->data(Qt::UserRole).toString());
+    });
+    homeLayout->addWidget(m_homeRecentes, 2);
     m_stack->addWidget(m_homePage);
+    m_homePage->installEventFilter(this);
 
     // ----- página Recentes -----
     m_recentesPage = new QWidget;
@@ -760,6 +967,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     // permitindo distinguir entradas com o mesmo nome em pastas diferentes.
     m_recentesList->setTextElideMode(Qt::ElideMiddle);
     m_recentesList->installEventFilter(this);
+    m_homeRecentes->installEventFilter(this);
     recentesLayout->addWidget(m_recentesList, 1);
 
     m_clearRecentesButton = new QPushButton(tr("Limpar histórico…"), m_recentesPage);
@@ -768,20 +976,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
 
     m_stack->addWidget(m_recentesPage);
 
-    connect(m_clearRecentesButton, &QPushButton::clicked, this, [this]() {
-        if (!m_recentesManager || m_recentesManager->count() == 0)
-            return;
-        auto *box = new QMessageBox(this);
-        box->setWindowTitle(tr("Limpar histórico de Recentes"));
-        box->setText(tr("Tem certeza que deseja limpar o histórico de Recentes?"));
-        box->setInformativeText(tr("Isso remove apenas os registros, não os arquivos."));
-        box->setStandardButtons(QMessageBox::Yes | QMessageBox::No);
-        box->setDefaultButton(QMessageBox::No);
-        const int ret = box->exec();
-        box->deleteLater();
-        if (ret == QMessageBox::Yes)
-            m_recentesManager->clear();
-    });
+    connect(m_clearRecentesButton, &QPushButton::clicked, this, &FileTab::clearRecentes);
     connect(m_recentesList, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
         const QString path = it->data(Qt::UserRole).toString();
         if (!path.isEmpty())
@@ -795,6 +990,9 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_places->setObjectName(QStringLiteral("places"));
     m_places->setMinimumWidth(190);
     m_places->setFrameShape(QFrame::NoFrame);
+    m_places->setStyleSheet(QStringLiteral(
+        "QListWidget#places { background: palette(window); padding: 6px; }"
+        "QListWidget#places::item { padding: 3px 8px; border-radius: 8px; }"));
     m_places->setIconSize(QSize(20, 20));
     m_places->setItemDelegate(new FavoriteDelegate(m_places));
     m_places->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -967,6 +1165,8 @@ QAbstractItemView *FileTab::currentView() const
 
 QString FileTab::pathOf(const QModelIndex &proxyIndex) const
 {
+    if (proxyIndex.model() != m_proxy)
+        return {};
     return m_model->filePath(m_proxy->mapToSource(proxyIndex));
 }
 
@@ -974,9 +1174,15 @@ QStringList FileTab::selectedPaths() const
 {
     QStringList out;
     const auto sel = m_tree->selectionModel()->selectedIndexes();
-    for (const QModelIndex &i : sel)
-        if (i.column() == 0)
-            out << pathOf(i);
+    for (const QModelIndex &index : sel) {
+        if (index.column() != 0 || index.model() != m_proxy)
+            continue;
+        if (!m_folderFilter.isEmpty() && m_tree->isRowHidden(index.row(), index.parent()))
+            continue;
+        const QString path = pathOf(index);
+        if (!path.isEmpty())
+            out << path;
+    }
     return out;
 }
 
@@ -1067,6 +1273,7 @@ bool FileTab::goTo(const QString &path, bool addHistory)
         m_histIdx = m_history.size() - 1;
     }
 
+    setFolderFilter({});
     m_path = abs;
     setPreviewVisible(m_previewWanted);
     const auto enableFileShortcuts = [this](bool enabled) {
@@ -1113,17 +1320,70 @@ bool FileTab::blockHomeAction()
     return true;
 }
 
+void FileTab::setFolderFilter(const QString &text)
+{
+    const QString query = isVirtualRoute() ? QString() : text.trimmed();
+    if (query == m_folderFilter)
+        return;
+    m_folderFilter = query;
+    applyFolderFilter();
+}
+
+void FileTab::trackFolderFilterModel(ThumbnailProxy *proxy)
+{
+    const auto refresh = [this, proxy] {
+        if (m_proxy == proxy && !m_folderFilter.isEmpty())
+            applyFolderFilter();
+    };
+    connect(proxy, &QAbstractItemModel::rowsInserted, this, refresh, Qt::QueuedConnection);
+    connect(proxy, &QAbstractItemModel::rowsRemoved, this, refresh, Qt::QueuedConnection);
+    connect(proxy, &QAbstractItemModel::layoutChanged, this, refresh, Qt::QueuedConnection);
+    connect(proxy, &QAbstractItemModel::modelReset, this, refresh, Qt::QueuedConnection);
+    connect(proxy, &QAbstractItemModel::dataChanged, this,
+            [refresh](const QModelIndex &, const QModelIndex &, const QList<int> &roles) {
+                if (roles.isEmpty() || roles.contains(Qt::DisplayRole))
+                    refresh();
+            }, Qt::QueuedConnection);
+}
+
+void FileTab::applyFolderFilter()
+{
+    const QModelIndex root = m_tree->rootIndex();
+    if (root.model() != m_proxy)
+        return;
+    {
+        auto *selection = m_tree->selectionModel();
+        const QSignalBlocker blocked(selection);
+        for (int row = 0; row < m_proxy->rowCount(root); ++row) {
+            const QModelIndex index = m_proxy->index(row, 0, root);
+            const bool hidden = !m_folderFilter.isEmpty()
+                && !index.data().toString().contains(m_folderFilter, Qt::CaseInsensitive);
+            m_tree->setRowHidden(row, root, hidden);
+            m_icons->setRowHidden(row, hidden);
+            if (hidden && selection->isSelected(index))
+                selection->select(index, QItemSelectionModel::Deselect | QItemSelectionModel::Rows);
+            if (hidden && selection->currentIndex().row() == row &&
+                selection->currentIndex().parent() == root)
+                selection->clearCurrentIndex();
+        }
+    }
+    onSelectionChanged();
+}
+
 void FileTab::refreshModel()
 {
     auto *oldModel = m_model;
     auto *oldProxy = m_proxy;
     auto *oldTreeSelection = m_tree->selectionModel();
     auto *oldIconsSelection = m_icons->selectionModel();
+    disconnect(oldTreeSelection, &QItemSelectionModel::selectionChanged, this, nullptr);
+    const QSignalBlocker headerSignals(m_tree->header());
 
     auto *model = new QFileSystemModel(this);
     model->setReadOnly(false);
     model->setFilter(oldModel->filter());
     auto *proxy = new ThumbnailProxy(model, this);
+    trackFolderFilterModel(proxy);
     model->setRootPath(currentDirectory());
 
     m_model = model;
@@ -1150,6 +1410,10 @@ void FileTab::refreshModel()
     oldModel->deleteLater();
 
     applySort();
+    if (m_folderFilter.isEmpty())
+        onSelectionChanged();
+    else
+        applyFolderFilter();
 }
 
 void FileTab::setSort(int column, Qt::SortOrder order)
@@ -1438,6 +1702,8 @@ void FileTab::rebuildHome()
         for (const auto &d : defs)
             paths << QStandardPaths::writableLocation(d.loc);
     }
+    if (placesForTests.isEmpty())
+        paths << QStringLiteral("/");
     for (const QString &path : paths) {
         if (path.isEmpty() || !QDir(path).exists())
             continue;
@@ -1465,11 +1731,26 @@ void FileTab::rebuildHome()
                 icon = QStringLiteral("folder-videos");
             }
         }
+        if (clean == QStringLiteral("/")) {
+            label = tr("Raiz (/)");
+            icon = QStringLiteral("drive-harddisk");
+        }
         auto *it = new QListWidgetItem(QIcon::fromTheme(icon, QIcon::fromTheme("folder")),
                                        label, m_homeLocations);
         it->setData(Qt::UserRole, clean);
         it->setFlags(it->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled));
     }
+}
+
+void FileTab::clearRecentes()
+{
+    if (!m_recentesManager || m_recentesManager->count() == 0)
+        return;
+    const auto response = QMessageBox::question(this, tr("Limpar histórico de Recentes"),
+        tr("Tem certeza que deseja limpar o histórico de Recentes?\nIsso remove apenas os registros, não os arquivos."),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (response == QMessageBox::Yes)
+        m_recentesManager->clear();
 }
 
 void FileTab::rebuildRecentes()
@@ -1479,6 +1760,7 @@ void FileTab::rebuildRecentes()
 
     const QSignalBlocker blocker(m_recentesList);
     m_recentesList->clear();
+    m_homeRecentes->clear();
 
     for (const RecentEntry &entry : m_recentes->items()) {
         bool available = m_recentes->isAvailable(m_recentesList->count());
@@ -1500,9 +1782,22 @@ void FileTab::rebuildRecentes()
             it->setForeground(m_recentesList->palette().color(QPalette::Disabled, QPalette::Text));
             it->setText(QStringLiteral("%1 (%2)").arg(displayName, tr("indisponível")));
         }
+        if (m_homeRecentes->count() < 5) {
+            auto *homeItem = it->clone();
+            const QString age = recentAge(entry.openedAt);
+            const QString dir = QFileInfo(entry.path).absolutePath();
+            const QString home = QDir::homePath();
+            homeItem->setData(RecentPathCaptionRole,
+                dir.startsWith(home + QLatin1Char('/')) ? QStringLiteral("~") + dir.mid(home.size()) : dir);
+            homeItem->setData(RecentTimeRole, age);
+            if (available && !age.isEmpty())
+                homeItem->setText(tr("%1  ·  %2").arg(displayName, age));
+            m_homeRecentes->addItem(homeItem);
+        }
     }
 
     m_clearRecentesButton->setEnabled(m_recentes->count() > 0);
+    m_homeClearRecentes->setEnabled(m_recentesManager && m_recentes->count() > 0);
 }
 
 void FileTab::addFavoriteViaDialog()
@@ -1558,7 +1853,8 @@ void FileTab::applyUiPreferences(const UiPreferences &prefs)
         m_tree->header()->setSectionHidden(col,
             !prefs.columns.contains(QString::number(col)));
 
-    const int rowHeight = prefs.density == 0 ? 22 : (prefs.density == 2 ? 34 : 28);
+    const int densityHeight = prefs.density == 0 ? 24 : (prefs.density == 2 ? 38 : 32);
+    const int rowHeight = qMax(densityHeight, QFontMetrics(m_tree->font()).height() + 8);
     m_densityDelegate->setHeight(rowHeight);
     m_places->setSpacing(prefs.density == 0 ? 0 : (prefs.density == 2 ? 4 : 2));
     setPreviewVisible(prefs.preview);
@@ -1577,13 +1873,27 @@ void FileTab::setZoom(int percent)
     m_zoom = qBound(50, percent, 200);
     const int treeSide = qMax(8, m_treeIconBase.width() * m_zoom / 100);
     const int gridSide = qMax(16, m_gridIconBase.width() * m_zoom / 100);
-    const int cell = qMax(96, gridSide + 32);
-    const int legendLines = (m_gridSizeLegend ? 1 : 0) + (m_gridDateLegend ? 1 : 0);
-    const int legendHeight = legendLines * QFontMetrics(m_icons->font()).height();
     m_icons->setIconSize(QSize(gridSide, gridSide));
-    m_icons->setGridSize(QSize(cell, cell + legendHeight));
+    updateGridCell();
     m_tree->setIconSize(QSize(treeSide, treeSide));
     emit zoomChanged(m_zoom);
+}
+
+void FileTab::updateGridCell()
+{
+    const int cell = qMax(96, m_gridIconBase.width() * m_zoom / 100 + 32);
+    const int legendLines = (m_gridSizeLegend ? 1 : 0) + (m_gridDateLegend ? 1 : 0);
+    const int legendHeight = legendLines * QFontMetrics(m_icons->font()).height();
+    int width = cell;
+    if (m_icons->isVisible()) {
+        // Reserva espaço para a barra vertical mesmo antes de a lista carregar.
+        const int scrollWidth = m_icons->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, m_icons);
+        const int available = m_icons->maximumViewportSize().width() - scrollWidth;
+        width = qBound(1, available, cell);
+    }
+    const QSize size(width, cell + legendHeight);
+    if (m_icons->gridSize() != size)
+        m_icons->setGridSize(size);
 }
 
 void FileTab::setGridLegends(bool size, bool date)
@@ -1628,19 +1938,34 @@ void FileTab::setViewActions(QAction *list, QAction *grid, QAction *preview, QAc
 
 void FileTab::onSelectionChanged()
 {
+    const QModelIndex root = m_tree->rootIndex();
+    if (m_tree->model() != m_proxy || (root.isValid() && root.model() != m_proxy))
+        return;
     updatePreview();
     const QStringList sel = selectedPaths();
     if (sel.isEmpty()) {
-        emit statusMessage(tr("%1 itens").arg(m_proxy->rowCount(m_tree->rootIndex())));
+        const int total = m_proxy->rowCount(root);
+        int visible = total;
+        if (!m_folderFilter.isEmpty()) {
+            for (int row = 0; row < total; ++row)
+                visible -= m_tree->isRowHidden(row, root);
+        }
+        emit statusMessage(tr("%1 itens").arg(visible));
         return;
     }
     qint64 total = 0;
-    for (const QString &p : sel) {
-        const QFileInfo fi(p);
-        if (fi.isFile())
-            total += fi.size();
+    bool hasFile = false;
+    for (const QString &path : sel) {
+        const QFileInfo info(path);
+        if (info.isFile()) {
+            hasFile = true;
+            total += info.size();
+        }
     }
-    emit statusMessage(tr("%1 selecionado(s) — %2").arg(sel.size()).arg(QLocale().formattedDataSize(total)));
+    QString message = sel.size() == 1 ? tr("1 item selecionado") : tr("%1 itens selecionados").arg(sel.size());
+    if (hasFile)
+        message += QStringLiteral(" — ") + QLocale().formattedDataSize(total);
+    emit statusMessage(message);
 }
 
 void FileTab::updatePreview()
@@ -1709,6 +2034,12 @@ void FileTab::showContextMenu(const QPoint &pos)
     const QString first = sel.value(0);
 
     QMenu menu(this);
+    menu.setObjectName(QStringLiteral("fileContextMenu"));
+    menu.setStyleSheet(QStringLiteral(
+        "QMenu#fileContextMenu { background: palette(button); border: 1px solid palette(mid); padding: 5px; }"
+        "QMenu#fileContextMenu::item { background: transparent; border-radius: 6px; padding: 7px 22px; }"
+        "QMenu#fileContextMenu::item:selected { background: palette(alternate-base); color: palette(text); }"
+        "QMenu#fileContextMenu::separator { background: palette(mid); height: 1px; margin: 3px 2px; }"));
     const auto label = [this](const QString &text, const QString &shortcut = QString()) {
         return menuLabel(text, shortcut);
     };
@@ -1754,51 +2085,38 @@ void FileTab::showContextMenu(const QPoint &pos)
         menu.addAction(label(tr("Abrir terminal aqui")), this, [this] { openTerminal(m_path); });
         menu.addAction(label(tr("Propriedades da pasta")), this, [this] { showProperties(m_path); });
         addFavoritePin(m_path);
-    } else if (one && oneDir) {
-        menu.addAction(label(tr("Abrir"), QStringLiteral("Enter")), this, [this, first] { openPath(first); });
-        menu.addAction(label(tr("Abrir em nova aba")), this, [this, first] { emit openInNewTab(first); });
-        menu.addAction(label(tr("Abrir terminal nesta pasta")), this, [this, first] { openTerminal(first); });
-        menu.addAction(label(tr("Copiar caminho")), this, [this, first] { copyPathsToClipboard(QStringList{ first }); });
-        menu.addSeparator();
-        addNewMenu(&menu);
-        menu.addSeparator();
-        menu.addAction(QIcon::fromTheme("edit-copy"), label(tr("Copiar")), this, [this, sel] { copyToClipboard(false, sel); });
-        menu.addAction(QIcon::fromTheme("edit-cut"), label(tr("Recortar")), this, [this, sel] { copyToClipboard(true, sel); });
-        addPaste();
-        menu.addSeparator();
-        menu.addAction(label(tr("Renomear")), this, [this, first] { renameCurrent(first); });
-        menu.addAction(QIcon::fromTheme("user-trash"), label(tr("Mover para a lixeira")), this, [this, sel] { trashSelected(sel); });
-        menu.addAction(QIcon::fromTheme("edit-delete"), label(tr("Excluir permanentemente")), this, [this, sel] { deleteSelected(sel); });
-        menu.addSeparator();
-        menu.addAction(QIcon::fromTheme("archive-insert"), label(tr("Compactar…")), this, [this, sel] { compress(sel); });
-        menu.addSeparator();
-        menu.addAction(label(tr("Propriedades"), QStringLiteral("Alt+Enter")), this,
-                      [this, first] { showProperties(first); });
-        addFavoritePin(first);
     } else if (one) {
         menu.addAction(label(tr("Abrir"), QStringLiteral("Enter")), this, [this, first] { openPath(first); });
-        QMenu *openWith = menu.addMenu(QIcon::fromTheme("applications-accessories"), label(tr("Abrir com…")));
-        addOpenWithMenu(openWith, first);
-        menu.addAction(label(tr("Copiar caminho")), this, [this, first] { copyPathsToClipboard(QStringList{ first }); });
+        if (oneDir) {
+            menu.addAction(label(tr("Abrir em nova aba")), this, [this, first] { emit openInNewTab(first); });
+            menu.addAction(label(tr("Abrir terminal nesta pasta")), this, [this, first] { openTerminal(first); });
+        } else {
+            QMenu *openWith = menu.addMenu(QIcon::fromTheme("applications-accessories"), label(tr("Abrir com…")));
+            addOpenWithMenu(openWith, first);
+        }
         menu.addSeparator();
+        menu.addAction(QIcon::fromTheme("edit-copy"), label(tr("Copiar"), QStringLiteral("Ctrl+C")),
+                       this, [this, sel] { copyToClipboard(false, sel); });
+        menu.addAction(QIcon::fromTheme("edit-cut"), label(tr("Recortar"), QStringLiteral("Ctrl+X")),
+                       this, [this, sel] { copyToClipboard(true, sel); });
+        menu.addAction(label(tr("Copiar caminho")), this, [this, first] { copyPathsToClipboard(QStringList{first}); });
+        addPaste();
         addNewMenu(&menu);
         menu.addSeparator();
-        menu.addAction(QIcon::fromTheme("edit-copy"), label(tr("Copiar")), this, [this, sel] { copyToClipboard(false, sel); });
-        menu.addAction(QIcon::fromTheme("edit-cut"), label(tr("Recortar")), this, [this, sel] { copyToClipboard(true, sel); });
-        addPaste();
-        menu.addSeparator();
-        menu.addAction(label(tr("Renomear")), this, [this, first] { renameCurrent(first); });
-        menu.addAction(QIcon::fromTheme("user-trash"), label(tr("Mover para a lixeira")), this, [this, sel] { trashSelected(sel); });
-        menu.addAction(QIcon::fromTheme("edit-delete"), label(tr("Excluir permanentemente")), this, [this, sel] { deleteSelected(sel); });
-        menu.addSeparator();
         menu.addAction(QIcon::fromTheme("archive-insert"), label(tr("Compactar…")), this, [this, sel] { compress(sel); });
-        if (!archiveSuffix(first).isEmpty()) {
+        if (oneDir) {
+            addFavoritePin(first);
+        } else if (!archiveSuffix(first).isEmpty()) {
             menu.addAction(QIcon::fromTheme("archive-extract"), label(tr("Extrair aqui")), this, [this, first] { extract(first, false); });
             menu.addAction(label(tr("Extrair em pasta própria")), this, [this, first] { extract(first, true); });
         }
+        menu.addAction(label(tr("Renomear"), QStringLiteral("F2")), this, [this, first] { renameCurrent(first); });
         menu.addSeparator();
-        menu.addAction(label(tr("Propriedades"), QStringLiteral("Alt+Enter")), this,
-                      [this, first] { showProperties(first); });
+        menu.addAction(QIcon::fromTheme("user-trash"), label(tr("Mover para a lixeira"), QStringLiteral("Del")),
+                       this, [this, sel] { trashSelected(sel); });
+        menu.addAction(QIcon::fromTheme("edit-delete"), label(tr("Excluir permanentemente")),
+                       this, [this, sel] { deleteSelected(sel); });
+        menu.addAction(label(tr("Propriedades"), QStringLiteral("Alt+Enter")), this, [this, first] { showProperties(first); });
     } else {
         menu.addAction(QIcon::fromTheme("edit-copy"), label(tr("Copiar")), this, [this, sel] { copyToClipboard(false, sel); });
         menu.addAction(QIcon::fromTheme("edit-cut"), label(tr("Recortar")), this, [this, sel] { copyToClipboard(true, sel); });
@@ -1884,18 +2202,40 @@ void FileTab::appendFavoriteActions(QMenu *menu, QListWidgetItem *item)
     });
 }
 
+void FileTab::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    m_places->setMinimumWidth(event->size().width() < 380 ? 168 : 190);
+}
+
 bool FileTab::eventFilter(QObject *obj, QEvent *event)
 {
-    if (obj == m_recentesList && event->type() == QEvent::PaletteChange) {
+    if (obj == m_icons && (event->type() == QEvent::Resize || event->type() == QEvent::Show))
+        updateGridCell();
+    if ((obj == m_recentesList || obj == m_homeRecentes) && event->type() == QEvent::PaletteChange) {
+        auto *list = static_cast<QListWidget *>(obj);
         // Atualiza só a cor dos itens indisponíveis: não reconstrói a lista,
         // preservando seleção e posição de rolagem.
-        const QColor disabledColor = m_recentesList->palette().color(QPalette::Disabled, QPalette::Text);
-        for (int i = 0; i < m_recentesList->count(); ++i) {
-            QListWidgetItem *it = m_recentesList->item(i);
+        const QColor disabledColor = list->palette().color(QPalette::Disabled, QPalette::Text);
+        for (int i = 0; i < list->count(); ++i) {
+            QListWidgetItem *it = list->item(i);
             if (it->font().strikeOut())
                 it->setForeground(disabledColor);
         }
         return false;
+    }
+    if (obj == m_homePage && event->type() == QEvent::Resize) {
+        const bool wide = m_homePage->width() >= 330;
+        m_homePage->layout()->setContentsMargins(wide ? 20 : 8, 16, wide ? 20 : 8, 16);
+        m_homeClearRecentes->setToolButtonStyle(wide ? Qt::ToolButtonTextOnly : Qt::ToolButtonIconOnly);
+    }
+    if (obj == m_homeLocations && (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
+        const int fullWidth = m_homeLocations->maximumViewportSize().width();
+        const int scroll = style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, m_homeLocations);
+        const QSize grid(qBound(56, fullWidth - scroll, 132), 78);
+        if (m_homeLocations->gridSize() != grid)
+            m_homeLocations->setGridSize(grid);
+        m_homeLocations->setMaximumHeight(fullWidth >= grid.width() * m_homeLocations->count() ? 82 : 160);
     }
     if (obj == m_homeLocations && event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
@@ -1973,7 +2313,11 @@ bool FileTab::eventFilter(QObject *obj, QEvent *event)
 
 void FileTab::addNewMenu(QMenu *menu)
 {
-    QMenu *nw = menu->addMenu(QIcon::fromTheme("document-new"), tr("Novo"));
+    populateNewMenu(menu->addMenu(QIcon::fromTheme("document-new"), tr("Novo")));
+}
+
+void FileTab::populateNewMenu(QMenu *nw)
+{
     nw->addAction(QIcon::fromTheme("folder-new"), tr("Pasta…"), this, [this] { newFolder(); });
     nw->addAction(tr("Arquivo vazio…"), this, [this] { newFile("arquivo"); });
     nw->addAction(tr("Texto (.txt)"), this, [this] { newFile("novo.txt"); });
@@ -2457,15 +2801,27 @@ void FileTab::newFromTemplate(const QString &templatePath)
 
 // ---------- compactação / descompactação (libarchive via bsdtar) ----------
 
-QProcess *FileTab::runBsdtar(const QStringList &args, const QString &okMessage,
-                             QProgressDialog *progress, const QString &scratch,
+QProcess *FileTab::runBsdtar(const QStringList &args, const QString &okMessage, const QString &caption,
+                             const QString &scratch,
                              std::function<bool()> publish, const std::shared_ptr<bool> &keepScratch,
                              BsdtarOperation operation, std::function<void()> removeScratch,
                              const std::shared_ptr<bool> &canceledState)
 {
     auto *p = new QProcess(this);
     const QPointer<FileTab> self = this;
-    const QPointer<QProgressDialog> dlg = progress;
+    const QString working = operation == BsdtarOperation::Compress ? tr("Compactando…") : tr("Extraindo…");
+    QPointer<QProgressDialog> dlg;
+    if (!m_operationsEnabled) {
+        dlg = new QProgressDialog(this);
+        dlg->setWindowTitle(operation == BsdtarOperation::Compress ? tr("Compactar") : tr("Extrair"));
+        dlg->setLabelText(working);
+        dlg->setCancelButtonText(tr("Cancelar"));
+        dlg->setRange(0, 0);
+        dlg->setMinimumDuration(0);
+        dlg->setAutoClose(false);
+        dlg->setWindowModality(Qt::NonModal);
+        dlg->show();
+    }
     const auto canceled = canceledState ? canceledState : std::make_shared<bool>(false);
     const auto cleanup = [scratch, keepScratch, removeScratch] {
         if (keepScratch && *keepScratch)
@@ -2477,51 +2833,59 @@ QProcess *FileTab::runBsdtar(const QStringList &args, const QString &okMessage,
     };
     const auto finishUi = [p, dlg] {
         if (dlg) {
+            const QSignalBlocker blocker(dlg);
             dlg->close();
             dlg->deleteLater();
         }
         p->deleteLater();
     };
 
-    if (self)
-        emit self->statusMessage(operation == BsdtarOperation::Compress ? tr("Compactando…")
-                                 : dlg ? tr("Extraindo…") : tr("Trabalhando…"));
-    connect(p, &QProcess::errorOccurred, this, [self, p, canceled, cleanup, finishUi](QProcess::ProcessError e) {
-        if (e == QProcess::FailedToStart) {
-            if (self)
-                emit self->statusMessage(tr("bsdtar não encontrado — instale o pacote libarchive"));
-            Q_UNUSED(canceled)
-            cleanup();
-            finishUi();
-        }
+    emit statusMessage(working);
+    connect(p, &QProcess::errorOccurred, this, [this, p, cleanup, finishUi](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart)
+            return;
+        const QString status = tr("bsdtar não encontrado — instale o pacote libarchive");
+        emit statusMessage(status);
+        emit archiveFinished(p, status);
+        cleanup();
+        finishUi();
     });
     connect(p, &QProcess::finished, this,
-            [this, self, p, canceled, okMessage, publish, cleanup, finishUi, keepScratch, operation](int code, QProcess::ExitStatus st) {
-                if (*canceled) {
-                    if (self && m_shutdownStatuses.isEmpty())
-                        emit self->statusMessage(operation == BsdtarOperation::Compress ? tr("Compactação cancelada") : tr("Extração cancelada"));
-                } else if (st == QProcess::NormalExit && code == 0) {
-                    if (!publish || publish()) {
-                        if (self)
-                            emit self->statusMessage(okMessage);
-                    } else if (self && !(keepScratch && *keepScratch)
-                               && operation == BsdtarOperation::Extract) {
-                        emit self->statusMessage(tr("Não foi possível publicar a extração"));
-                    }
-                } else if (self) {
-                    const QString err = QString::fromLocal8Bit(p->readAllStandardError()).trimmed();
-                    emit self->statusMessage(tr("Falhou: %1").arg(err.isEmpty() ? tr("erro desconhecido") : err.left(200)));
-                }
-                cleanup();
-                finishUi();
-            });
-    if (progress) {
-        connect(progress, &QProgressDialog::canceled, this, [p, canceled] {
-            *canceled = true;
-            if (p->state() != QProcess::NotRunning)
-                p->kill();
-        });
-    }
+            [this, self, p, canceled, okMessage, publish, cleanup, finishUi, keepScratch, operation]
+            (int code, QProcess::ExitStatus exitStatus) {
+        QString status;
+        if (*canceled) {
+            status = operation == BsdtarOperation::Compress ? tr("Compactação cancelada") : tr("Extração cancelada");
+            if (m_shutdownStatuses.isEmpty())
+                emit statusMessage(status);
+        } else if (exitStatus == QProcess::NormalExit && code == 0) {
+            if (!publish || publish()) {
+                status = okMessage;
+                if (self)
+                    emit self->statusMessage(status);
+            } else {
+                status = tr("Não foi possível publicar o resultado");
+                if (self && !(keepScratch && *keepScratch) && operation == BsdtarOperation::Extract)
+                    emit self->statusMessage(tr("Não foi possível publicar a extração"));
+            }
+        } else {
+            const QString error = QString::fromLocal8Bit(p->readAllStandardError()).trimmed();
+            status = tr("Falhou: %1").arg(error.isEmpty() ? tr("erro desconhecido") : error.left(200));
+            emit statusMessage(status);
+        }
+        cleanup();
+        emit archiveFinished(p, status);
+        finishUi();
+    });
+    const auto cancel = [process = QPointer<QProcess>(p), canceled] {
+        *canceled = true;
+        if (process && process->state() != QProcess::NotRunning)
+            process->kill();
+    };
+    if (dlg)
+        connect(dlg, &QProgressDialog::canceled, this, cancel);
+    if (m_operationsEnabled)
+        emit archiveStarted(p, caption, cancel);
     p->start(QStringLiteral("bsdtar"), args);
     return p;
 }
@@ -2579,15 +2943,6 @@ void FileTab::compress(const QStringList &paths)
         QFile::remove(temp);
     };
     const QPointer<FileTab> self = this;
-    auto *progress = new QProgressDialog(this);
-    progress->setWindowTitle(tr("Compactar"));
-    progress->setLabelText(tr("Compactando…"));
-    progress->setCancelButtonText(tr("Cancelar"));
-    progress->setRange(0, 0);
-    progress->setMinimumDuration(0);
-    progress->setAutoClose(false);
-    progress->setWindowModality(Qt::NonModal);
-    progress->show();
 
     std::function<bool()> publish = [temp, finalPath, self] {
         // O temporário nasce 0600; restaure o modo derivado do umask antes de
@@ -2623,7 +2978,7 @@ void FileTab::compress(const QStringList &paths)
     args << QStringLiteral("--");
     for (const QString &p : paths)
         args << QFileInfo(p).fileName();
-    QProcess *proc = runBsdtar(args, tr("Criado: %1").arg(name), progress, {}, publish,
+    QProcess *proc = runBsdtar(args, tr("Criado: %1").arg(name), tr("Compactando para %1").arg(name), {}, publish,
                                keepScratch, BsdtarOperation::Compress, removeScratch, canceled);
     const QPointer<QProcess> procGuard = proc;
     m_shutdownGuards.push_back([this, procGuard, removeScratch, keepScratch, canceled, temp, guardArmed] {
@@ -2673,15 +3028,6 @@ void FileTab::extract(const QString &archive, bool intoFolder)
     };
     const QPointer<FileTab> self = this;
 
-    auto *progress = new QProgressDialog(this);
-    progress->setWindowTitle(tr("Extrair"));
-    progress->setLabelText(tr("Extraindo…"));
-    progress->setCancelButtonText(tr("Cancelar"));
-    progress->setRange(0, 0);
-    progress->setMinimumDuration(0);
-    progress->setAutoClose(false);
-    progress->setWindowModality(Qt::NonModal);
-    progress->show();
 
     std::function<bool()> publish;
     if (intoFolder) {
@@ -2738,7 +3084,7 @@ void FileTab::extract(const QString &archive, bool intoFolder)
 
     // bsdtar, por padrão, recusa caminhos absolutos e “..” (proteção contra zip-slip).
     QProcess *proc = runBsdtar({"-x", "-f", archive, "-C", scratch}, tr("Extraído em %1").arg(dest),
-                               progress, scratch, publish, keepScratch, BsdtarOperation::Extract,
+                               tr("Extraindo %1").arg(QFileInfo(archive).fileName()), scratch, publish, keepScratch, BsdtarOperation::Extract,
                                removeScratch, canceled);
     const QPointer<QProcess> procGuard = proc;
     m_shutdownGuards.push_back([this, procGuard, removeScratch, keepScratch, canceled, scratch, guardArmed] {
