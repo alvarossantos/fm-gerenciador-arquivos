@@ -1277,7 +1277,11 @@ void MainWindowTest::prismaIconResourcesAreEmbedded()
     for (int y = 0; y < image.height() && !tinted; ++y) {
         for (int x = 0; x < image.width(); ++x) {
             const QColor color = image.pixelColor(x, y);
-            if (color.alpha() > 200 && color.rgb() == expected.rgb()) {
+            // QIcon may round RGB components when converting the pixmap.
+            if (color.alpha() > 200
+                && qAbs(color.red() - expected.red()) <= 4
+                && qAbs(color.green() - expected.green()) <= 4
+                && qAbs(color.blue() - expected.blue()) <= 4) {
                 tinted = true;
                 break;
             }
