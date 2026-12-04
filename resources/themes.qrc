@@ -1,0 +1,13 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+    <qresource prefix="/">
+        <file>theme/iris-captured.json</file>
+        <file>theme/iris-trocada.json</file>
+        <file>theme/angel.json</file>
+        <file>theme/catppuccin-mocha.json</file>
+        <file>theme/catppuccin-latte.json</file>
+        <file>theme/nord.json</file>
+        <file>theme/tokyo-night.json</file>
+        <file>theme/gruvbox.json</file>
+    </qresource>
+</RCC>

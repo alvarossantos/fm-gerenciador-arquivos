@@ -4,6 +4,7 @@ project(fm VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
@@ -11,6 +12,7 @@ endif()
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
 add_executable(fm
+  resources/themes.qrc
   src/main.cpp
   src/MainWindow.cpp
   src/FileTab.cpp
@@ -36,6 +38,7 @@ if(ipo_ok AND CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 install(TARGETS fm RUNTIME DESTINATION bin)
+install(FILES packaging/fm.desktop DESTINATION share/applications)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -57,7 +60,7 @@ if(BUILD_TESTING)
   add_test(NAME recentes_manager_test COMMAND recentes_manager_test)
   set_tests_properties(recentes_manager_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-  add_executable(theme_manager_test tests/theme_manager_test.cpp src/ThemeManager.cpp)
+  add_executable(theme_manager_test tests/theme_manager_test.cpp src/ThemeManager.cpp resources/themes.qrc)
   target_include_directories(theme_manager_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(theme_manager_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME theme_manager_test COMMAND theme_manager_test)
@@ -68,7 +71,7 @@ if(BUILD_TESTING)
   target_link_libraries(filetab_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME filetab_test COMMAND filetab_test)
   set_tests_properties(filetab_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-  add_executable(mainwindow_test tests/mainwindow_test.cpp src/MainWindow.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThemeManager.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/FileOperations.cpp src/OperationsManager.cpp src/OperationsPanel.cpp src/RecentesManager.cpp src/RecentesWorker.cpp src/RecentesModel.cpp)
+  add_executable(mainwindow_test tests/mainwindow_test.cpp src/MainWindow.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThemeManager.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/FileOperations.cpp src/OperationsManager.cpp src/OperationsPanel.cpp src/RecentesManager.cpp src/RecentesWorker.cpp src/RecentesModel.cpp resources/themes.qrc)
   target_include_directories(mainwindow_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(mainwindow_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME mainwindow_test COMMAND mainwindow_test)

@@ -2,12 +2,17 @@
 #include <QMainWindow>
 #include <QStringList>
 
+#include <functional>
+#include <QString>
+#include <QVector>
+
 #include "FavoritesModel.h"
 #include "OperationsManager.h"
 #include "RecentesManager.h"
 #include "UiPreferences.h"
 
 class FileTab;
+class ThemeManager;
 class QAction;
 class QActionGroup;
 class QHBoxLayout;
@@ -18,6 +23,13 @@ class QResizeEvent;
 class QTabWidget;
 class QToolBar;
 class QToolButton;
+class QProcessEnvironment;
+
+#include <functional>
+#include <QString>
+#include <QVector>
+
+struct PrismaPaletteInfo;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -26,7 +38,13 @@ public:
     void setBenchMode(bool on);
     void applyUiPreferences(const UiPreferences &prefs);
     UiPreferences uiPreferences() const;
-    void setThemeFile(const QString &path) { m_themeFile = path; }
+    void setThemeFile(const QString &path);
+    void setThemeManager(ThemeManager *manager);
+    // Ambiente do processo filho de "Nova janela": a fonte shell vai nos
+    // argumentos, então a variável herdada não pode reativá-la.
+    static QProcessEnvironment newWindowEnvironment();
+    static void setShellFileDialogHookForTests(std::function<QString()> hook) { shellFileDialogHook() = std::move(hook); }
+    static void setPrismaImportHookForTests(std::function<QString()> hook) { prismaImportHook() = std::move(hook); }
     FavoritesModel *favorites() { return &m_favorites; }
     RecentesModel *recentesModel() { return m_recentes.model(); }
 
@@ -41,6 +59,10 @@ protected:
     void resizeEvent(QResizeEvent *e) override;
 
 private:
+    static std::function<QString()> &shellFileDialogHook();
+    static std::function<QString()> &prismaImportHook();
+    void applyThemeMode(ThemeModePref mode, const QString &prismaId,
+                        const QString &prismaImportFile, bool persist = true);
     FileTab *currentTab() const;
     FileTab *addTab(const QString &path);
     void closeTab(int index);
@@ -82,6 +104,10 @@ private:
     QAction *m_gridSizeAct = nullptr;
     QAction *m_gridDateAct = nullptr;
     QAction *m_newTabAct = nullptr;
+    QMenu *m_themeMenu = nullptr;
+    QAction *m_themeSystemAct = nullptr;
+    QAction *m_themeShellAct = nullptr;
+    QAction *m_themeImportAct = nullptr;
     QAction *m_presetCompactAct = nullptr;
     QAction *m_presetBalancedAct = nullptr;
     QAction *m_presetAdvancedAct = nullptr;
@@ -92,7 +118,11 @@ private:
     QMenu *m_viewMenu = nullptr;
     QMenu *m_showAllTabsMenu = nullptr;
     UiPreferences m_ui;
+    // Modo efetivo da sessão; difere de m_ui.themeMode quando --theme-file /
+    // FM_THEME_FILE força Shell sem sobrescrever o modo salvo.
+    ThemeModePref m_themeMode = ThemeModePref::System;
     QString m_themeFile;
+    ThemeManager *m_themeManager = nullptr;
     OperationsManager m_operations;
     FavoritesModel m_favorites;
     RecentesManager m_recentes;

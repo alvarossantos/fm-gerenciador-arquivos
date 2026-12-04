@@ -53,19 +53,118 @@ QColor pick(const QHash<QString, QColor> &m, std::initializer_list<const char *>
 
 } // namespace
 
+QVector<PrismaPaletteInfo> ThemeManager::prismaCatalog()
+{
+    static const QVector<PrismaPaletteInfo> catalog = {
+        {QStringLiteral("iris-captured"), QStringLiteral("iRiS (captura)"), QStringLiteral(":/theme/iris-captured.json")},
+        {QStringLiteral("iris-trocada"), QStringLiteral("iRiS (trocada)"), QStringLiteral(":/theme/iris-trocada.json")},
+        {QStringLiteral("angel"), QStringLiteral("Angel"), QStringLiteral(":/theme/angel.json")},
+        {QStringLiteral("catppuccin-mocha"), QStringLiteral("Catppuccin Mocha"), QStringLiteral(":/theme/catppuccin-mocha.json")},
+        {QStringLiteral("catppuccin-latte"), QStringLiteral("Catppuccin Latte"), QStringLiteral(":/theme/catppuccin-latte.json")},
+        {QStringLiteral("nord"), QStringLiteral("Nord"), QStringLiteral(":/theme/nord.json")},
+        {QStringLiteral("tokyo-night"), QStringLiteral("Tokyo Night"), QStringLiteral(":/theme/tokyo-night.json")},
+        {QStringLiteral("gruvbox"), QStringLiteral("Gruvbox"), QStringLiteral(":/theme/gruvbox.json")},
+    };
+    return catalog;
+}
+
+void ThemeManager::setPrismaPalette(const QString &path)
+{
+    m_mode = Mode::Prisma;
+    m_path = path;
+    // Paleta estática: sem watcher, sem debounce.
+    if (!m_watcher.files().isEmpty())
+        m_watcher.removePaths(m_watcher.files());
+    if (!m_watcher.directories().isEmpty())
+        m_watcher.removePaths(m_watcher.directories());
+    m_debounce.stop();
+    reload();
+}
+
 ThemeManager::ThemeManager(QObject *parent)
-    : QObject(parent), m_basePalette(qApp->palette())
+    : QObject(parent), m_basePalette(qApp->palette()), m_nativePalette(qApp->palette())
 {
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(150);
     connect(&m_debounce, &QTimer::timeout, this, &ThemeManager::reload);
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_debounce.start(); });
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
+    qApp->installEventFilter(this);
+}
+
+QString ThemeManager::modeKey(Mode mode)
+{
+    switch (mode) {
+    case Mode::Shell:
+        return QStringLiteral("shell");
+    case Mode::Prisma:
+        return QStringLiteral("prisma");
+    case Mode::System:
+        break;
+    }
+    return QStringLiteral("system");
+}
+
+ThemeManager::Mode ThemeManager::modeFromKey(const QString &key)
+{
+    if (key == QLatin1String("shell"))
+        return Mode::Shell;
+    if (key == QLatin1String("prisma"))
+        return Mode::Prisma;
+    return Mode::System;
+}
+
+ThemeManager::Mode ThemeManager::resolveInitialMode(const QString &cliFile,
+                                                    const QString &envFile,
+                                                    const QString &savedModeKey)
+{
+    if (!cliFile.isEmpty() || !envFile.isEmpty())
+        return Mode::Shell;
+    return modeFromKey(savedModeKey);
+}
+
+void ThemeManager::setMode(Mode mode)
+{
+    m_mode = mode;
+    if (mode == Mode::System) {
+        // Desligar a fonte anterior: sem watcher, sem debounce pendente e sem
+        // stylesheet; a paleta nativa vigente volta a valer.
+        if (!m_watcher.files().isEmpty())
+            m_watcher.removePaths(m_watcher.files());
+        if (!m_watcher.directories().isEmpty())
+            m_watcher.removePaths(m_watcher.directories());
+        m_debounce.stop();
+        applyDefault();
+    }
+}
+
+bool ThemeManager::eventFilter(QObject *obj, QEvent *event)
+{
+    if (obj != qApp || event->type() != QEvent::ApplicationPaletteChange || m_applying)
+        return QObject::eventFilter(obj, event);
+    if (qApp->palette() == m_appliedPalette)
+        return QObject::eventFilter(obj, event);
+
+    // Mudança externa (KDE/GNOME): a paleta nativa nova fica guardada para
+    // quando o usuário voltar a System. Com Shell/Prisma ativos, a fonte
+    // escolhida continua valendo — reaplicar evita que a troca do sistema
+    // sobrescreva o tema selecionado.
+    m_nativePalette = qApp->palette();
+    if (m_mode != Mode::System && m_applied) {
+        m_applying = true;
+        qApp->setStyleSheet(m_appliedStyleSheet);
+        qApp->setPalette(m_appliedPalette);
+        m_applying = false;
+    }
+    return QObject::eventFilter(obj, event);
 }
 
 void ThemeManager::setThemeFile(const QString &path)
 {
     m_path = path;
+    // Ligar a fonte shell também ativa o modo Shell: quem chama está pedindo
+    // essa fonte, e o watcher passa a reagir às mudanças do arquivo.
+    m_mode = Mode::Shell;
     reload();
 }
 
@@ -87,7 +186,8 @@ void ThemeManager::rewatch()
 
 void ThemeManager::reload()
 {
-    rewatch();
+    if (m_mode == Mode::Shell)
+        rewatch();
 
     QFile f(m_path);
     if (!f.open(QIODevice::ReadOnly)) {
@@ -109,8 +209,17 @@ void ThemeManager::reload()
 
 void ThemeManager::applyDefault()
 {
-    qApp->setPalette(m_basePalette);
+    m_appliedPalette = m_nativePalette;
+    m_applying = true;
+    // Limpar o stylesheet antes de repor a paleta: a remoção do stylesheet
+    // reajusta a paleta do app e, se viesse depois, sobreporia a nativa.
     qApp->setStyleSheet(QString());
+    qApp->setPalette(m_nativePalette);
+    // O estilo pode resolver papéis ao aplicar a paleta; o que vale como
+    // nativa é a paleta efetiva, não a cópia pré-resolução.
+    m_nativePalette = qApp->palette();
+    m_appliedStyleSheet.clear();
+    m_applying = false;
     m_applied = false;
     emit themeApplied(false);
 }
@@ -192,8 +301,14 @@ void ThemeManager::applyShellColors(const QHash<QString, QColor> &c)
         .arg(p.color(QPalette::HighlightedText).name())
         .arg(p.color(QPalette::Disabled, QPalette::Text).name(QColor::HexArgb));
 
-    qApp->setPalette(p);
+    m_appliedStyleSheet = qss;
+    m_appliedPalette = p;
+    m_applying = true;
+    // Stylesheet primeiro, paleta depois: o stylesheet reajusta a paleta, e a
+    // paleta aplicada por último é a que deve valer.
     qApp->setStyleSheet(qss);
+    qApp->setPalette(p);
+    m_applying = false;
     m_applied = true;
     emit themeApplied(true);
 }

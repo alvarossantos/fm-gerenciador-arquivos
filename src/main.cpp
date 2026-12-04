@@ -34,23 +34,40 @@ int main(int argc, char *argv[])
     parser.addOption(benchOpt);
     parser.process(app);
 
-    // Ordem: --theme-file > $FM_THEME_FILE > QSettings > paleta padrão de apps Qt no iNiR
-    QString themeFile = parser.value(themeOpt);
-    if (themeFile.isEmpty())
-        themeFile = qEnvironmentVariable("FM_THEME_FILE");
-    if (themeFile.isEmpty())
-        themeFile = QSettings(QStringLiteral("fm"), QStringLiteral("fm")).value(QStringLiteral("theme/file")).toString();
-    if (themeFile.isEmpty())
-        themeFile = QDir::homePath() + QStringLiteral("/.local/state/quickshell/user/generated/app-palette.json");
+    // Modo de tema: migração única de instalações antigas (theme/file sem
+    // theme/mode => Shell); CLI/env forçam Shell nesta execução sem gravar o
+    // modo salvo; sem nada disso, o modo salvo vale (nova instalação = System).
+    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+    const QString cliFile = parser.value(themeOpt);
+    const QString envFile = qEnvironmentVariable("FM_THEME_FILE");
+    if (!s.contains(QStringLiteral("theme/mode")) && s.contains(QStringLiteral("theme/file")))
+        s.setValue(QStringLiteral("theme/mode"), QStringLiteral("shell"));
+    const QString shellFile = !cliFile.isEmpty() ? cliFile
+                              : !envFile.isEmpty() ? envFile
+                              : s.value(QStringLiteral("theme/file")).toString();
 
+    const ThemeManager::Mode initialMode = ThemeManager::resolveInitialMode(
+        cliFile, envFile, s.value(QStringLiteral("theme/mode")).toString());
     ThemeManager theme;
-    theme.setThemeFile(themeFile);
+    theme.setMode(initialMode);
+    // Só a fonte shell é ativada quando o modo efetivo é Shell. Ativar por ter
+    // um theme/file salvo sobrescreveria System/Prisma escolhidos no menu.
+    if (initialMode == ThemeManager::Mode::Shell && !shellFile.isEmpty())
+        theme.setShellFile(shellFile);
 
     const QStringList args = parser.positionalArguments();
     MainWindow w(args.isEmpty() ? QDir::homePath() : args.first());
-    w.setThemeFile(themeFile);
+    // setThemeFile marca o modo Shell na janela (não persiste): CLI/env valem
+    // nesta execução sem gravar por cima do modo salvo.
+    if (initialMode == ThemeManager::Mode::Shell)
+        w.setThemeFile(shellFile);
+    w.setThemeManager(&theme);
     QObject::connect(&w, &MainWindow::newWindowRequested, &w, [](const QStringList &args) {
-        QProcess::startDetached(QCoreApplication::applicationFilePath(), args);
+        QProcess child;
+        child.setProgram(QCoreApplication::applicationFilePath());
+        child.setArguments(args);
+        child.setProcessEnvironment(MainWindow::newWindowEnvironment());
+        child.startDetached();
     });
     w.setBenchMode(parser.isSet(benchOpt));
     QObject::connect(&w, &MainWindow::firstPaint, &w, [&elapsed] {

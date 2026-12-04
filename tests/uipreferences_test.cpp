@@ -16,6 +16,7 @@ private slots:
     void invalidValuesFallBackToPreset();
     void normalizeColumnsSanitizes();
     void roundTrip();
+    void themePreferencesRoundTrip();
 };
 
 namespace {
@@ -135,6 +136,29 @@ void UiPreferencesTest::roundTrip()
     QCOMPARE(loaded.preview, false);
     QCOMPARE(loaded.gridSize, true);
     QCOMPARE(loaded.gridDate, true);
+}
+
+void UiPreferencesTest::themePreferencesRoundTrip()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QSettings s(dir.filePath(QStringLiteral("uipref.conf")), QSettings::NativeFormat);
+    UiPreferences prefs = defaultUiPreferences(UiPreset::Balanced);
+    QCOMPARE(prefs.themeMode, ThemeModePref::System);
+
+    prefs.themeMode = ThemeModePref::Prisma;
+    prefs.prismaPalette = QStringLiteral("nord");
+    saveUiPreferences(s, prefs);
+    UiPreferences loaded = loadUiPreferences(s);
+    QCOMPARE(loaded.themeMode, ThemeModePref::Prisma);
+    QCOMPARE(loaded.prismaPalette, QStringLiteral("nord"));
+
+    prefs.themeMode = ThemeModePref::Shell;
+    prefs.prismaPalette.clear();
+    saveUiPreferences(s, prefs);
+    loaded = loadUiPreferences(s);
+    QCOMPARE(loaded.themeMode, ThemeModePref::Shell);
+    QVERIFY(loaded.prismaPalette.isEmpty());
 }
 
 QTEST_MAIN(UiPreferencesTest)
