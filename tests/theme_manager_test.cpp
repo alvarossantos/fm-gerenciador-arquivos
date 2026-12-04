@@ -17,6 +17,20 @@ class ThemeManagerTest : public QObject
 private slots:
     void initTestCase();
     void init();
+    void modeDefaultsToSystem();
+    void resolveInitialModePrefersCliOverEnv();
+    void resolveInitialModeForcesShellOnCliOrEnv();
+    void resolveInitialModeReadsSavedKey();
+    void initialModeMigratesLegacyShellFile();
+    void modeKeyRoundTrip();
+    void systemModeRestoresNativePaletteAndClearsStyleSheet();
+    void nativePaletteFollowsExternalChangesWhileApplied();
+    void shellSourceSurvivesExternalPaletteChange();
+    void prismaSourceSurvivesExternalPaletteChange();
+    void systemModeIgnoresShellFileChanges();
+    void switchingBackToSystemStopsWatcher();
+    void prismaCatalogListsExpectedIds();
+    void prismaPaletteFromResourceApplies();
     void validJsonAppliesPalette();
     void invalidJsonKeepsLastPalette();
     void invalidReloadDoesNotEmitDefault();
@@ -44,6 +58,198 @@ void ThemeManagerTest::init()
 {
     qApp->setPalette(m_basePalette);
     qApp->setStyleSheet(QString());
+}
+
+void ThemeManagerTest::modeDefaultsToSystem()
+{
+    ThemeManager theme;
+    QCOMPARE(theme.mode(), ThemeManager::Mode::System);
+}
+
+void ThemeManagerTest::resolveInitialModePrefersCliOverEnv()
+{
+    QCOMPARE(ThemeManager::resolveInitialMode(QStringLiteral("/cli.json"),
+                                              QStringLiteral("/env.json"),
+                                              QStringLiteral("prisma")),
+             ThemeManager::Mode::Shell);
+}
+
+void ThemeManagerTest::resolveInitialModeForcesShellOnCliOrEnv()
+{
+    QCOMPARE(ThemeManager::resolveInitialMode(QString(), QStringLiteral("/env.json"),
+                                              QStringLiteral("system")),
+             ThemeManager::Mode::Shell);
+    QCOMPARE(ThemeManager::resolveInitialMode(QStringLiteral("/cli.json"), QString(),
+                                              QStringLiteral("prisma")),
+             ThemeManager::Mode::Shell);
+}
+
+void ThemeManagerTest::resolveInitialModeReadsSavedKey()
+{
+    QCOMPARE(ThemeManager::resolveInitialMode(QString(), QString(),
+                                              QStringLiteral("prisma")),
+             ThemeManager::Mode::Prisma);
+    QCOMPARE(ThemeManager::resolveInitialMode(QString(), QString(), QString()),
+             ThemeManager::Mode::System);
+}
+
+void ThemeManagerTest::initialModeMigratesLegacyShellFile()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QSettings s(dir.filePath(QStringLiteral("fm.conf")), QSettings::NativeFormat);
+    s.setValue(QStringLiteral("theme/file"), QStringLiteral("/tmp/paleta.json"));
+    QVERIFY(!s.contains(QStringLiteral("theme/mode")));
+    QCOMPARE(ThemeManager::resolveInitialMode(QString(), QString(),
+                                              QStringLiteral("shell")),
+             ThemeManager::Mode::Shell);
+}
+
+void ThemeManagerTest::modeKeyRoundTrip()
+{
+    QCOMPARE(ThemeManager::modeFromKey(ThemeManager::modeKey(ThemeManager::Mode::System)),
+             ThemeManager::Mode::System);
+    QCOMPARE(ThemeManager::modeFromKey(ThemeManager::modeKey(ThemeManager::Mode::Shell)),
+             ThemeManager::Mode::Shell);
+    QCOMPARE(ThemeManager::modeFromKey(ThemeManager::modeKey(ThemeManager::Mode::Prisma)),
+             ThemeManager::Mode::Prisma);
+    QCOMPARE(ThemeManager::modeFromKey(QStringLiteral("inexistente")),
+             ThemeManager::Mode::System);
+}
+
+void ThemeManagerTest::systemModeRestoresNativePaletteAndClearsStyleSheet()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("colors.json"));
+    writeDirect(path, QStringLiteral("{\"surface\":\"#112233\",\"primary\":\"#445566\"}"));
+    ThemeManager theme;
+    theme.setShellFile(path);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#112233")));
+    QVERIFY(!qApp->styleSheet().isEmpty());
+
+    theme.setMode(ThemeManager::Mode::System);
+    QCOMPARE(qApp->styleSheet(), QString());
+    QCOMPARE(qApp->palette(), theme.nativePalette());
+    QCOMPARE(qApp->palette().color(QPalette::Window), m_defaultWindow);
+    QCOMPARE(theme.mode(), ThemeManager::Mode::System);
+}
+
+void ThemeManagerTest::nativePaletteFollowsExternalChangesWhileApplied()
+{
+    ThemeManager theme;
+    theme.setPrismaPalette(QStringLiteral(":/theme/nord.json"));
+    QPalette external = m_basePalette;
+    external.setColor(QPalette::Window, QColor(QStringLiteral("#123456")));
+    // Sistema troca a paleta com o app já retematizado. A referência nativa
+    // precisa acompanhar, senão voltar para System restauraria a paleta velha.
+    qApp->setPalette(external);
+    QCOMPARE(theme.nativePalette().color(QPalette::Window),
+             QColor(QStringLiteral("#123456")));
+
+    theme.setMode(ThemeManager::Mode::System);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#123456")));
+}
+
+void ThemeManagerTest::shellSourceSurvivesExternalPaletteChange()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("colors.json"));
+    writeDirect(path, QStringLiteral("{\"surface\":\"#112233\",\"primary\":\"#445566\"}"));
+    ThemeManager theme;
+    theme.setShellFile(path);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#112233")));
+
+    QPalette external = m_basePalette;
+    external.setColor(QPalette::Window, QColor(QStringLiteral("#abcdef")));
+    qApp->setPalette(external);
+
+    // A fonte escolhida continua valendo; a nativa nova fica guardada.
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#112233")));
+    QCOMPARE(theme.nativePalette().color(QPalette::Window), QColor(QStringLiteral("#abcdef")));
+
+    theme.setMode(ThemeManager::Mode::System);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#abcdef")));
+}
+
+void ThemeManagerTest::prismaSourceSurvivesExternalPaletteChange()
+{
+    ThemeManager theme;
+    theme.setPrismaPalette(QStringLiteral(":/theme/nord.json"));
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#2e3440")));
+
+    QPalette external = m_basePalette;
+    external.setColor(QPalette::Window, QColor(QStringLiteral("#abcdef")));
+    qApp->setPalette(external);
+
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#2e3440")));
+    QCOMPARE(theme.nativePalette().color(QPalette::Window), QColor(QStringLiteral("#abcdef")));
+
+    theme.setMode(ThemeManager::Mode::System);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#abcdef")));
+}
+
+void ThemeManagerTest::systemModeIgnoresShellFileChanges()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("colors.json"));
+    writeDirect(path, QStringLiteral("{\"surface\":\"#112233\",\"primary\":\"#445566\"}"));
+    ThemeManager theme;
+    theme.setShellFile(path);
+    theme.setMode(ThemeManager::Mode::System);
+    const QPalette afterSystem = qApp->palette();
+
+    writeAtomic(path, QStringLiteral("{\"surface\":\"#AA0000\",\"primary\":\"#00AA00\"}"));
+    QTest::qWait(300);
+
+    QCOMPARE(qApp->palette(), afterSystem);
+}
+
+void ThemeManagerTest::switchingBackToSystemStopsWatcher()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("colors.json"));
+    writeDirect(path, QStringLiteral("{\"surface\":\"#112233\",\"primary\":\"#445566\"}"));
+    ThemeManager theme;
+    theme.setShellFile(path);
+    theme.setMode(ThemeManager::Mode::Shell);
+    writeAtomic(path, QStringLiteral("{\"surface\":\"#AA0000\",\"primary\":\"#00AA00\"}"));
+    QTest::qWait(300);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#AA0000")));
+
+    theme.setMode(ThemeManager::Mode::System);
+    writeAtomic(path, QStringLiteral("{\"surface\":\"#00BB00\",\"primary\":\"#00AA00\"}"));
+    QTest::qWait(300);
+    QVERIFY(qApp->palette().color(QPalette::Window) != QColor(QStringLiteral("#00BB00")));
+}
+
+void ThemeManagerTest::prismaCatalogListsExpectedIds()
+{
+    const auto catalog = ThemeManager::prismaCatalog();
+    QStringList ids;
+    for (const auto &info : catalog)
+        ids << info.id;
+    const QStringList expected = {QStringLiteral("iris-captured"), QStringLiteral("iris-trocada"),
+                                  QStringLiteral("angel"), QStringLiteral("catppuccin-mocha"),
+                                  QStringLiteral("catppuccin-latte"), QStringLiteral("nord"),
+                                  QStringLiteral("tokyo-night"), QStringLiteral("gruvbox")};
+    QCOMPARE(ids, expected);
+    for (const auto &info : catalog) {
+        QVERIFY(QFile::exists(info.path));
+        QVERIFY(!info.name.isEmpty());
+    }
+}
+
+void ThemeManagerTest::prismaPaletteFromResourceApplies()
+{
+    ThemeManager theme;
+    theme.setMode(ThemeManager::Mode::Prisma);
+    theme.setPrismaPalette(QStringLiteral(":/theme/nord.json"));
+    QVERIFY(qApp->palette().color(QPalette::Window) != m_defaultWindow);
+    QVERIFY(!qApp->styleSheet().isEmpty());
 }
 
 void ThemeManagerTest::validJsonAppliesPalette()
