@@ -2,6 +2,7 @@
 #include "FavoritesModel.h"
 #include "RecentesManager.h"
 #include "RecentesModel.h"
+#include "PrismaMenu.h"
 #include "PropertiesDialog.h"
 #include "ThumbnailProxy.h"
 
@@ -850,9 +851,8 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_icons->setResizeMode(QListView::Adjust);
     m_icons->setMovement(QListView::Static);
     m_icons->setIconSize(QSize(72, 72));
-    m_icons->setGridSize(QSize(112, 112));
+    m_icons->setGridSize(QSize(104, 104));
     m_gridIconBase = m_icons->iconSize();
-    m_gridBase = m_icons->gridSize();
     m_treeIconBase = m_tree->iconSize();
     if (m_treeIconBase.width() <= 0) {
         const int pm = style()->pixelMetric(QStyle::PM_ListViewIconSize);
@@ -1845,10 +1845,8 @@ void FileTab::applyUiPreferences(const UiPreferences &prefs)
     rebuildPlaces();
 
     const int treeSide = qMax(8, prefs.iconSize / 2);
-    const int gridCell = qMax(96, prefs.iconSize * 2 + 48);
     m_treeIconBase = QSize(treeSide, treeSide);
     m_gridIconBase = QSize(prefs.iconSize, prefs.iconSize);
-    m_gridBase = QSize(gridCell, gridCell);
     setGridLegends(prefs.gridSize, prefs.gridDate);
 
     for (int col = 0; col <= 3; ++col)
@@ -1883,7 +1881,7 @@ void FileTab::setZoom(int percent)
 
 void FileTab::updateGridCell()
 {
-    const int cell = qMax(96, m_gridBase.width() * m_zoom / 100);
+    const int cell = qMax(96, m_gridIconBase.width() * m_zoom / 100 + 32);
     const int legendLines = (m_gridSizeLegend ? 1 : 0) + (m_gridDateLegend ? 1 : 0);
     const int legendHeight = legendLines * QFontMetrics(m_icons->font()).height();
     int width = cell;
@@ -2134,6 +2132,7 @@ void FileTab::showContextMenu(const QPoint &pos)
 
     if (m_ui.preset == UiPreset::Compact)
         compactMenuSeparators(&menu);
+    PrismaMenu::apply(&menu);
     if (contextMenuHook)
         contextMenuHook(&menu, sel);
     menu.exec(v->viewport()->mapToGlobal(pos));
@@ -2146,6 +2145,7 @@ void FileTab::showPlacesContextMenu(const QPoint &pos, QListWidgetItem *target)
                                   [this] { addFavoriteViaDialog(); });
     add->setObjectName(QStringLiteral("favoriteAddAction"));
     appendFavoriteActions(&menu, target);
+    PrismaMenu::apply(&menu);
     if (placesMenuHook)
         placesMenuHook(&menu, target && target->data(FavoriteIndexRole).isValid()
                                   ? target->data(FavoriteIndexRole).toInt() : -1);

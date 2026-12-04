@@ -234,7 +234,6 @@ private:
     Qt::SortOrder m_sortOrder = Qt::AscendingOrder;
     QSize m_treeIconBase;
     QSize m_gridIconBase;
-    QSize m_gridBase;
     bool m_gridSizeLegend = false;
     bool m_gridDateLegend = false;
     bool m_operationsEnabled = false;

@@ -150,7 +150,14 @@ bool ThemeManager::eventFilter(QObject *obj, QEvent *event)
     // escolhida continua valendo — reaplicar evita que a troca do sistema
     // sobrescreva o tema selecionado.
     m_nativePalette = qApp->palette();
-    if (m_mode != Mode::System && m_applied) {
+    if (m_mode == Mode::System) {
+        // System usa a paleta nativa diretamente: nada a reaplicar, mas quem
+        // tinge recursos a partir dela (ícones) precisa saber da troca.
+        m_appliedPalette = m_nativePalette;
+        emit themeApplied(false);
+        return QObject::eventFilter(obj, event);
+    }
+    if (m_applied) {
         m_applying = true;
         qApp->setStyleSheet(m_appliedStyleSheet);
         qApp->setPalette(m_appliedPalette);
@@ -285,7 +292,7 @@ void ThemeManager::applyShellColors(const QHash<QString, QColor> &c)
         "QToolButton:checked { background: %1; }"
         "QLineEdit { border: 1px solid %6; border-radius: 8px; padding: 4px 10px; background: %7; }"
         "QLineEdit:focus { border-color: %8; }"
-        "QMenu { background: %7; border: 1px solid %6; border-radius: 8px; padding: 4px; }"
+        "QMenu { background: %7; border: 1px solid %6; border-radius: 10px; padding: 4px; }"
         "QMenu::item { padding: 6px 22px; border-radius: 6px; }"
         "QMenu::item:selected { background: %1; color: %2; }"
         "QSplitter::handle { background: %6; }"

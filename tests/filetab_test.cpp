@@ -497,6 +497,7 @@ private slots:
     void newSubmenuGroupsAndContents();
     void newFromPersonalTemplate();
     void contextMenuTargetOnFirstRow();
+    void contextMenuUsesRoundedPopupAttributes();
     void contextMenuTargetOnDetailColumn();
     void contextMenuTargetOnIcons();
     void contextMenuPreservesMultiSelection();
@@ -556,6 +557,7 @@ private slots:
     void closingTabAfterCompletedCompressionDoesNotDeleteReusedTemporaryPath();
     void closingTabAfterCompletedExtractionDoesNotDeleteReusedScratchPath();
     void zoomChangesIconAndGridSize();
+    void gridCellTracksIconWithoutDoubling();
     void zoomClampsAndSurvivesModeSwitch();
     void gridLegendsReserveCellHeightAtBothZooms();
     void gridSelectionUsesTintedSurfaceAndAccentBorder();
@@ -865,6 +867,28 @@ void FileTabTest::contextMenuTargetOnFirstRow()
     const QModelIndex index = findRowNamed(view, QStringLiteral("alpha.txt"));
     QVERIFY(index.isValid());
     QCOMPARE(captureContextTargets(tab, view, index), QStringList{QDir(root).filePath("alpha.txt")});
+}
+
+void FileTabTest::contextMenuUsesRoundedPopupAttributes()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString root = contextTestRoot(dir);
+    FileTab tab(root);
+    tab.show();
+    auto *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    QTRY_VERIFY_WITH_TIMEOUT(view->model()->rowCount(view->rootIndex()) > 0, 3000);
+
+    bool checked = false;
+    setContextMenuHookForTests([&checked](QMenu *menu, const QStringList &) {
+        checked = menu->testAttribute(Qt::WA_TranslucentBackground)
+            && menu->windowFlags().testFlag(Qt::FramelessWindowHint);
+        QTimer::singleShot(0, [] { closePopups(); });
+    });
+    const auto reset = qScopeGuard([] { setContextMenuHookForTests({}); });
+    openContextMenu(view, QModelIndex());
+    QVERIFY(checked);
 }
 
 void FileTabTest::contextMenuTargetOnDetailColumn()
@@ -3378,7 +3402,34 @@ void FileTabTest::zoomChangesIconAndGridSize()
     tab.setZoom(150);
     QCOMPARE(tab.zoom(), 150);
     QVERIFY(icons->iconSize().width() > 72);
-    QVERIFY(icons->gridSize().width() > 112);
+    QVERIFY(icons->gridSize().width() > icons->iconSize().width());
+    QVERIFY(icons->gridSize().width() >= 96);
+}
+
+void FileTabTest::gridCellTracksIconWithoutDoubling()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    FileTab tab(dir.path());
+
+    QListView *icons = nullptr;
+    for (QListView *view : tab.findChildren<QListView *>())
+        if (view->objectName() == QStringLiteral("fileIcons"))
+            icons = view;
+    QVERIFY(icons);
+
+    for (UiPreset preset : {UiPreset::Compact, UiPreset::Balanced, UiPreset::Advanced}) {
+        tab.applyUiPreferences(defaultUiPreferences(preset));
+        QCOMPARE(icons->gridSize().width(), 96);
+        QVERIFY(icons->gridSize().width() >= icons->iconSize().width());
+    }
+
+    tab.applyUiPreferences(defaultUiPreferences(UiPreset::Advanced));
+    QCOMPARE(icons->iconSize(), QSize(64, 64));
+    tab.setZoom(200);
+    QCOMPARE(icons->iconSize(), QSize(128, 128));
+    QVERIFY(icons->gridSize().width() >= icons->iconSize().width());
+    QVERIFY(icons->gridSize().width() < 2 * 96);
 }
 
 void FileTabTest::zoomClampsAndSurvivesModeSwitch()
@@ -3469,7 +3520,6 @@ void FileTabTest::viewRefinementsAreApplied()
             icons = view;
     QVERIFY(icons);
     QCOMPARE(icons->spacing(), 0); // o delegate insere a margem entre cartões
-
     auto *places = tab.findChild<QListWidget *>(QStringLiteral("places"));
     QVERIFY(places);
     QVERIFY(places->minimumWidth() >= 190);

@@ -61,6 +61,7 @@
 #include "FileTab.h"
 #include "MainWindow.h"
 #include "OperationsManager.h"
+#include "PrismaIcons.h"
 #include "RecentesModel.h"
 #include "ThemeManager.h"
 #include "UiPreferences.h"
@@ -498,6 +499,10 @@ private slots:
     void zoomActionsApplyToAllTabs();
     void newTabInheritsCurrentZoom();
     void viewMenuSeparatesZoomFromGridLegends();
+    void prismaIconResourcesAreEmbedded();
+    void toolbarIconsFollowThemePalette();
+    void menusUseRoundedPopupAttributes();
+    void systemPaletteChangeRetintsToolbarIcons();
     void shortcutActionsHaveReadableLabels();
     void viewModeSwitchesBothWaysFromToolbarAndContextMenu();
     void viewMenuSharesToolbarStateAcrossTabs();
@@ -1255,6 +1260,150 @@ void MainWindowTest::viewMenuSeparatesZoomFromGridLegends()
                                    QStringLiteral("---"), size->text(), date->text()};
     QVERIFY(labels.size() >= expectedTail.size());
     QCOMPARE(labels.mid(labels.size() - expectedTail.size()), expectedTail);
+}
+
+void MainWindowTest::prismaIconResourcesAreEmbedded()
+{
+    QVERIFY(QFile::exists(QStringLiteral(":/icons/back.svg")));
+
+    const QIcon icon = PrismaIcons::icon(QStringLiteral("back"));
+    QVERIFY(!icon.isNull());
+    const QPixmap pixmap = icon.pixmap(24, 24);
+    QVERIFY(!pixmap.isNull());
+
+    const QImage image = pixmap.toImage();
+    const QColor expected = QApplication::palette().color(QPalette::ButtonText);
+    bool tinted = false;
+    for (int y = 0; y < image.height() && !tinted; ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const QColor color = image.pixelColor(x, y);
+            // QIcon may round RGB components when converting the pixmap.
+            if (color.alpha() > 200
+                && qAbs(color.red() - expected.red()) <= 4
+                && qAbs(color.green() - expected.green()) <= 4
+                && qAbs(color.blue() - expected.blue()) <= 4) {
+                tinted = true;
+                break;
+            }
+        }
+    }
+    QVERIFY(tinted);
+
+    QVERIFY(PrismaIcons::icon(QStringLiteral("nao-existe")).isNull());
+}
+
+void MainWindowTest::toolbarIconsFollowThemePalette()
+{
+    TempConfig config;
+    const QPalette originalPalette = qApp->palette();
+    const QString originalStyle = qApp->styleSheet();
+    const auto restore = qScopeGuard([&originalPalette, &originalStyle] {
+        qApp->setPalette(originalPalette);
+        qApp->setStyleSheet(originalStyle);
+        PrismaIcons::clearCache();
+    });
+    MainWindow w(QDir::homePath());
+    w.show();
+
+    QAction *back = findAction(&w, QStringLiteral("Voltar"));
+    QVERIFY(back);
+    QVERIFY(!back->icon().isNull());
+    const QImage before = back->icon().pixmap(24, 24).toImage();
+
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    QVERIFY(menu);
+    menuAction(menu, QStringLiteral("Nord"))->trigger();
+    QApplication::processEvents();
+
+    const QImage after = back->icon().pixmap(24, 24).toImage();
+    QVERIFY(before != after);
+
+    const QColor expected = QApplication::palette().color(QPalette::ButtonText);
+    bool tinted = false;
+    for (int y = 0; y < after.height() && !tinted; ++y) {
+        for (int x = 0; x < after.width(); ++x) {
+            const QColor color = after.pixelColor(x, y);
+            if (color.alpha() > 200 && color.rgb() == expected.rgb()) {
+                tinted = true;
+                break;
+            }
+        }
+    }
+    QVERIFY(tinted);
+}
+
+void MainWindowTest::menusUseRoundedPopupAttributes()
+{
+    TempConfig config;
+    MainWindow w(QDir::homePath());
+    w.show();
+
+    for (const QString &name : {QStringLiteral("filesMenu"), QStringLiteral("viewMenu"),
+                                QStringLiteral("interfaceMenu"), QStringLiteral("appearanceMenu"),
+                                QStringLiteral("themeMenu"), QStringLiteral("showAllTabsMenu")}) {
+        auto *menu = w.findChild<QMenu *>(name);
+        QVERIFY2(menu, qPrintable(name));
+        QVERIFY2(menu->testAttribute(Qt::WA_TranslucentBackground), qPrintable(name));
+        QVERIFY2(menu->windowFlags().testFlag(Qt::FramelessWindowHint), qPrintable(name));
+    }
+}
+
+void MainWindowTest::systemPaletteChangeRetintsToolbarIcons()
+{
+    TempConfig config;
+    const QPalette originalPalette = qApp->palette();
+    const QString originalStyle = qApp->styleSheet();
+    const auto restore = qScopeGuard([&originalPalette, &originalStyle] {
+        qApp->setPalette(originalPalette);
+        qApp->setStyleSheet(originalStyle);
+        PrismaIcons::clearCache();
+    });
+
+    ThemeManager theme;
+    MainWindow w(QDir::homePath());
+    w.setThemeManager(&theme);
+    w.show();
+
+    QAction *back = findAction(&w, QStringLiteral("Voltar"));
+    QVERIFY(back);
+    QVERIFY(!back->icon().isNull());
+
+    QPalette changed = qApp->palette();
+    changed.setColor(QPalette::ButtonText, QColor(QStringLiteral("#12ab34")));
+    changed.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(QStringLiteral("#8899aa")));
+    qApp->setPalette(changed);
+    QApplication::processEvents();
+
+    const QColor expected = QApplication::palette().color(QPalette::ButtonText);
+    const QColor expectedDisabled =
+        QApplication::palette().color(QPalette::Disabled, QPalette::ButtonText);
+    QCOMPARE(expected, QColor(QStringLiteral("#12ab34")));
+    QCOMPARE(expectedDisabled, QColor(QStringLiteral("#8899aa")));
+
+    // QIcon::pixmap pode converter a cor para o espaço do dispositivo; tolerar
+    // alguns níveis mantém o teste estável sem aceitar a cor antiga.
+    const auto close = [](const QColor &a, const QColor &b, int tolerance) {
+        return qAbs(a.red() - b.red()) <= tolerance
+            && qAbs(a.green() - b.green()) <= tolerance
+            && qAbs(a.blue() - b.blue()) <= tolerance;
+    };
+    const auto hasTint = [&close](const QImage &image, const QColor &color) {
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor pixel = image.pixelColor(x, y);
+                if (pixel.alpha() > 200 && close(pixel, color, 4))
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    const QImage normal = back->icon().pixmap(24, 24).toImage();
+    const QImage disabled = back->icon().pixmap(24, 24, QIcon::Disabled).toImage();
+    QVERIFY2(hasTint(normal, expected),
+             "ícone ativo da toolbar manteve a cor da paleta anterior em modo Sistema");
+    QVERIFY2(hasTint(disabled, expectedDisabled),
+             "ícone desabilitado da toolbar manteve a cor da paleta anterior em modo Sistema");
 }
 
 void MainWindowTest::viewMenuSharesToolbarStateAcrossTabs()
