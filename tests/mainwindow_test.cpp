@@ -496,6 +496,9 @@ private slots:
     void tabBarHiddenWithSingleTab();
     void closingDownToOneTabHidesBarAgain();
     void zoomActionsReachActiveTab();
+    void zoomShortcutsFireFromKeyboard();
+    void zoomMenuItemsReachActiveTab();
+    void shortcutsDialogListsZoomAlternatives();
     void zoomActionsApplyToAllTabs();
     void newTabInheritsCurrentZoom();
     void viewMenuSeparatesZoomFromGridLegends();
@@ -1173,6 +1176,153 @@ void MainWindowTest::zoomActionsReachActiveTab()
     QVERIFY(zoomReset);
     tab->setZoom(200);
     zoomReset->trigger();
+    QCOMPARE(tab->zoom(), 100);
+}
+
+void MainWindowTest::zoomShortcutsFireFromKeyboard()
+{
+    TempConfig config;
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    for (const QString &name : {QStringLiteral("a.txt"), QStringLiteral("b.txt"),
+                                QStringLiteral("c.txt")}) {
+        QFile f(root.filePath(name));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("x");
+    }
+
+    MainWindow w(root.path());
+    w.resize(1000, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    QApplication::processEvents();
+
+    auto *tabs = w.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    auto *tab = static_cast<FileTab *>(tabs->widget(0));
+    QVERIFY(tab);
+    auto *listAct = w.findChild<QAction *>(QStringLiteral("listViewAction"));
+    auto *gridAct = w.findChild<QAction *>(QStringLiteral("gridViewAction"));
+    QVERIFY(listAct && gridAct);
+
+    struct Combo {
+        const char *label;
+        Qt::Key key;
+        Qt::KeyboardModifiers mods;
+        int expected;
+    };
+    const Combo combos[] = {
+        {"Ctrl++", Qt::Key_Plus, Qt::ControlModifier, 125},
+        {"Ctrl+=", Qt::Key_Equal, Qt::ControlModifier, 125},
+        {"Ctrl+Num++", Qt::Key_Plus, Qt::ControlModifier | Qt::KeypadModifier, 125},
+        {"Ctrl+-", Qt::Key_Minus, Qt::ControlModifier, 75},
+        {"Ctrl+Num+-", Qt::Key_Minus, Qt::ControlModifier | Qt::KeypadModifier, 75},
+        {"Ctrl+0", Qt::Key_0, Qt::ControlModifier, 100},
+    };
+
+    QStringList failures;
+    for (const QString &preset : {QStringLiteral("Equilibrada"), QStringLiteral("Compacta")}) {
+        QVERIFY2(choosePreset(&w, preset), qPrintable(preset));
+        QApplication::processEvents();
+        for (bool grid : {false, true}) {
+            (grid ? gridAct : listAct)->trigger();
+            QApplication::processEvents();
+            auto *view = tab->findChild<QAbstractItemView *>(
+                grid ? QStringLiteral("fileIcons") : QStringLiteral("fileList"));
+            QVERIFY2(view && view->isVisible(), "vista de arquivos nao localizada");
+            view->setFocus(Qt::OtherFocusReason);
+            QApplication::processEvents();
+            for (const Combo &combo : combos) {
+                tab->setZoom(combo.expected == 100 ? 150 : 100);
+                QApplication::processEvents();
+                QTest::keyClick(w.windowHandle(), combo.key, combo.mods);
+                QApplication::processEvents();
+                if (tab->zoom() != combo.expected) {
+                    failures << QStringLiteral("%1/%2/%3: esperado %4, obtido %5")
+                                    .arg(preset,
+                                         grid ? QStringLiteral("grade") : QStringLiteral("lista"),
+                                         QLatin1String(combo.label))
+                                    .arg(combo.expected)
+                                    .arg(tab->zoom());
+                }
+            }
+        }
+    }
+    QVERIFY2(failures.isEmpty(), qPrintable(failures.join(QStringLiteral(" | "))));
+}
+
+void MainWindowTest::shortcutsDialogListsZoomAlternatives()
+{
+    TempConfig config;
+    QTemporaryDir root;
+    QVERIFY(QDir().mkpath(root.path()));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto *shortcuts = w.findChild<QAction *>(QStringLiteral("shortcutsAction"));
+    QVERIFY(shortcuts);
+
+    QString text;
+    QTimer::singleShot(0, [&text] {
+        for (QWidget *widget : QApplication::topLevelWidgets()) {
+            if (auto *box = qobject_cast<QMessageBox *>(widget)) {
+                text = box->text();
+                box->accept();
+                return;
+            }
+        }
+    });
+    shortcuts->trigger();
+
+    QVERIFY2(text.contains(QStringLiteral("Aumentar zoom")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("Ctrl++")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("Ctrl+=")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("Diminuir zoom")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("Ctrl+-")), qPrintable(text));
+}
+
+void MainWindowTest::zoomMenuItemsReachActiveTab()
+{
+    TempConfig config;
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QFile file(root.filePath(QStringLiteral("a.txt")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("x");
+    file.close();
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QApplication::processEvents();
+
+    auto *tabs = w.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    auto *tab = static_cast<FileTab *>(tabs->widget(0));
+    QVERIFY(tab);
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("viewMenu"));
+    QVERIFY(menu);
+    auto *zoomIn = menuAction(menu, QStringLiteral("Aumentar zoom"));
+    auto *zoomOut = menuAction(menu, QStringLiteral("Diminuir zoom"));
+    auto *zoomReset = menuAction(menu, QStringLiteral("Zoom original"));
+    QVERIFY(zoomIn && zoomOut && zoomReset);
+
+    auto activate = [menu](QAction *action) {
+        menu->setActiveAction(action);
+        QTest::keyClick(menu, Qt::Key_Return);
+        QApplication::processEvents();
+    };
+
+    QCOMPARE(tab->zoom(), 100);
+    activate(zoomIn);
+    QCOMPARE(tab->zoom(), 125);
+    activate(zoomOut);
+    QCOMPARE(tab->zoom(), 100);
+    tab->setZoom(200);
+    activate(zoomReset);
     QCOMPARE(tab->zoom(), 100);
 }
 
