@@ -139,6 +139,7 @@ protected:
     bool blockHomeAction();
 
 private slots:
+    void updateGridCell();
     void rebuildPlaces();
     void rebuildHome();
     void rebuildRecentes();

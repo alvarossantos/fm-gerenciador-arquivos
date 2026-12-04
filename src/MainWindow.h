@@ -60,11 +60,12 @@ private:
 
     QTabWidget *m_tabs;
     QWidget *m_pathContainer;
-    QWidget *m_pathBar;
+    QWidget *m_pathBar = nullptr;
     QHBoxLayout *m_pathLayout;
     QLineEdit *m_pathEdit;
     QToolButton *m_overflow;
     QToolBar *m_toolbar = nullptr;
+    QAction *m_viewButtonsAction = nullptr;
     QAction *m_back, *m_forward, *m_up;
     QAction *m_listAct, *m_iconsAct, *m_previewAct, *m_hiddenAct;
     QActionGroup *m_viewModeGroup;

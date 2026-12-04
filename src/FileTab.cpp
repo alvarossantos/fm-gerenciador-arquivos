@@ -132,48 +132,85 @@ public:
     void paint(QPainter *painter, const QStyleOptionViewItem &option,
                const QModelIndex &index) const override
     {
-        const int lines = legendLines();
-        QStyleOptionViewItem opt = option;
-        if (lines > 0)
-            opt.rect.adjust(0, 0, 0, -lines * QFontMetrics(opt.font).height());
-        QStyledItemDelegate::paint(painter, opt, index);
-        if (lines == 0)
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        const QRect card = opt.rect.adjusted(4, 4, -4, -4);
+        if (card.isEmpty())
             return;
 
+        const bool selected = opt.state.testFlag(QStyle::State_Selected);
+        const bool hovered = opt.state.testFlag(QStyle::State_MouseOver);
+        const bool focused = opt.state.testFlag(QStyle::State_HasFocus);
+        const QColor accent = opt.palette.color(QPalette::Highlight);
+        const QColor surface = opt.palette.color(hovered ? QPalette::Button : QPalette::AlternateBase);
+        const QColor text = opt.palette.color(QPalette::Text);
+        const int lineHeight = QFontMetrics(opt.font).height();
+
         painter->save();
-        QRect legendRect = option.rect;
-        legendRect.setTop(legendRect.bottom() + 1 - lines * QFontMetrics(option.font).height());
-        if (option.state & QStyle::State_Selected)
-            painter->fillRect(legendRect, option.palette.color(QPalette::Highlight));
-        painter->setFont(option.font);
-        painter->setPen(option.palette.color(option.state & QStyle::State_Selected
-                                                 ? QPalette::HighlightedText : QPalette::Text));
-        if (m_size) {
-            drawLine(painter, legendRect, index.siblingAtColumn(1).data(Qt::DisplayRole).toString());
-            legendRect.translate(0, QFontMetrics(option.font).height());
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setClipRect(opt.rect, Qt::IntersectClip);
+        painter->setPen(selected || focused ? QPen(accent) : QPen(Qt::NoPen));
+        if (selected) {
+            // Mantém a seleção próxima da superfície em temas claros e escuros.
+            const QColor base = opt.palette.color(QPalette::AlternateBase);
+            painter->setBrush(QColor::fromRgbF((base.redF() * 4 + accent.redF()) / 5,
+                                               (base.greenF() * 4 + accent.greenF()) / 5,
+                                               (base.blueF() * 4 + accent.blueF()) / 5));
+        } else {
+            painter->setBrush(surface);
         }
-        if (m_date)
-            drawLine(painter, legendRect, index.siblingAtColumn(3).data(Qt::DisplayRole).toString());
+        painter->drawRoundedRect(QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+
+        const QRect content = card.adjusted(8, 8, -8, -8);
+        const int iconHeight = qMax(0, content.height() - (1 + legendLines()) * lineHeight - 6);
+        const QSize iconSize = opt.decorationSize.boundedTo(QSize(content.width(), iconHeight));
+        QRect iconRect(QPoint(), iconSize);
+        iconRect.moveCenter(QPoint(content.center().x(), content.top() + iconHeight / 2));
+        if (!iconRect.isEmpty())
+            opt.icon.paint(painter, iconRect, Qt::AlignCenter,
+                           opt.state.testFlag(QStyle::State_Enabled) ? QIcon::Normal : QIcon::Disabled);
+
+        painter->setFont(opt.font);
+        painter->setPen(text);
+        QRect line(content.left(), content.top() + iconHeight + 6, content.width(), lineHeight);
+        drawLine(painter, line, opt.text, Qt::ElideMiddle);
+        painter->setPen(selected ? text : opt.palette.color(QPalette::PlaceholderText));
+        if (m_size) {
+            line.translate(0, lineHeight);
+            drawLine(painter, line, index.siblingAtColumn(1).data(Qt::DisplayRole).toString());
+        }
+        if (m_date) {
+            line.translate(0, lineHeight);
+            drawLine(painter, line, index.siblingAtColumn(3).data(Qt::DisplayRole).toString());
+        }
+        if (focused) {
+            QPen focusPen(text);
+            focusPen.setStyle(Qt::DashLine);
+            painter->setPen(focusPen);
+            painter->setBrush(Qt::NoBrush);
+            painter->drawRoundedRect(card.adjusted(3, 3, -3, -3), 9, 9);
+        }
         painter->restore();
     }
 
     QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
+        const auto *view = qobject_cast<const QListView *>(option.widget);
+        if (view && view->gridSize().isValid())
+            return view->gridSize();
         QSize hint = QStyledItemDelegate::sizeHint(option, index);
-        if (const int lines = legendLines())
-            hint.setHeight(hint.height() + lines * QFontMetrics(option.font).height());
+        hint.rheight() += legendLines() * QFontMetrics(option.font).height();
         return hint;
     }
 
 private:
     int legendLines() const { return (m_size ? 1 : 0) + (m_date ? 1 : 0); }
 
-    static void drawLine(QPainter *painter, const QRect &rect, const QString &text)
+    static void drawLine(QPainter *painter, const QRect &rect, const QString &text,
+                         Qt::TextElideMode elideMode = Qt::ElideRight)
     {
-        if (text.isEmpty() || rect.isEmpty())
-            return;
-        const QString elided = painter->fontMetrics().elidedText(text, Qt::ElideRight, rect.width());
-        painter->drawText(rect, Qt::AlignHCenter | Qt::AlignTop | Qt::TextSingleLine, elided);
+        const QString elided = painter->fontMetrics().elidedText(text, elideMode, rect.width());
+        painter->drawText(rect, Qt::AlignCenter | Qt::TextSingleLine, elided);
     }
 
     bool m_size = false;
@@ -651,6 +688,8 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
 
     // ----- visão em detalhes -----
     m_tree = new QTreeView;
+    m_tree->setObjectName(QStringLiteral("fileList"));
+    m_tree->setStyleSheet(QStringLiteral("QTreeView#fileList::item:selected { border-radius: 0; }"));
     m_tree->setModel(m_proxy);
     m_tree->setRootIsDecorated(false);
     m_tree->setItemsExpandable(false);
@@ -661,8 +700,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_tree->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_tree->setEditTriggers(QAbstractItemView::EditKeyPressed);
     m_tree->setUniformRowHeights(true);
-    m_tree->setAlternatingRowColors(true);
-    m_densityDelegate = new DensityDelegate(28, m_tree);
+    m_densityDelegate = new DensityDelegate(32, m_tree);
     m_tree->setItemDelegate(m_densityDelegate);
     m_tree->setDragEnabled(true);
     m_tree->setAcceptDrops(true);
@@ -671,8 +709,8 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_tree->header()->setStretchLastSection(false);
     m_tree->setColumnWidth(1, 90);
-    m_tree->setColumnWidth(2, 130);
-    m_tree->setColumnWidth(3, 150);
+    m_tree->setColumnWidth(2, 175);
+    m_tree->setColumnWidth(3, 165);
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
 
     // ----- visão em ícones (miniaturas) -----
@@ -693,9 +731,9 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
         m_treeIconBase = QSize(pm, pm);
     }
     m_tree->setIconSize(m_treeIconBase);
-    m_icons->setSpacing(8);
-    m_icons->setWordWrap(true);
-    m_icons->setUniformItemSizes(false);
+    m_icons->setSpacing(0);
+    m_icons->setMouseTracking(true);
+    m_icons->setUniformItemSizes(true);
     m_gridLegendDelegate = new GridLegendDelegate(this);
     m_icons->setItemDelegate(m_gridLegendDelegate);
     m_icons->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -709,6 +747,7 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_stack = new QStackedWidget;
     m_stack->addWidget(m_tree);
     m_stack->addWidget(m_icons);
+    m_icons->installEventFilter(this);
     m_homePage = new QWidget;
     m_homePage->setObjectName(QStringLiteral("homePage"));
     auto *homeLayout = new QVBoxLayout(m_homePage);
@@ -795,6 +834,9 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
     m_places->setObjectName(QStringLiteral("places"));
     m_places->setMinimumWidth(190);
     m_places->setFrameShape(QFrame::NoFrame);
+    m_places->setStyleSheet(QStringLiteral(
+        "QListWidget#places { background: palette(window); padding: 6px; }"
+        "QListWidget#places::item { padding: 3px 8px; border-radius: 8px; }"));
     m_places->setIconSize(QSize(20, 20));
     m_places->setItemDelegate(new FavoriteDelegate(m_places));
     m_places->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -1560,7 +1602,8 @@ void FileTab::applyUiPreferences(const UiPreferences &prefs)
         m_tree->header()->setSectionHidden(col,
             !prefs.columns.contains(QString::number(col)));
 
-    const int rowHeight = prefs.density == 0 ? 22 : (prefs.density == 2 ? 34 : 28);
+    const int densityHeight = prefs.density == 0 ? 24 : (prefs.density == 2 ? 38 : 32);
+    const int rowHeight = qMax(densityHeight, QFontMetrics(m_tree->font()).height() + 8);
     m_densityDelegate->setHeight(rowHeight);
     m_places->setSpacing(prefs.density == 0 ? 0 : (prefs.density == 2 ? 4 : 2));
     setPreviewVisible(prefs.preview);
@@ -1579,13 +1622,27 @@ void FileTab::setZoom(int percent)
     m_zoom = qBound(50, percent, 200);
     const int treeSide = qMax(8, m_treeIconBase.width() * m_zoom / 100);
     const int gridSide = qMax(16, m_gridIconBase.width() * m_zoom / 100);
+    m_icons->setIconSize(QSize(gridSide, gridSide));
+    updateGridCell();
+    m_tree->setIconSize(QSize(treeSide, treeSide));
+    emit zoomChanged(m_zoom);
+}
+
+void FileTab::updateGridCell()
+{
     const int cell = qMax(96, m_gridBase.width() * m_zoom / 100);
     const int legendLines = (m_gridSizeLegend ? 1 : 0) + (m_gridDateLegend ? 1 : 0);
     const int legendHeight = legendLines * QFontMetrics(m_icons->font()).height();
-    m_icons->setIconSize(QSize(gridSide, gridSide));
-    m_icons->setGridSize(QSize(cell, cell + legendHeight));
-    m_tree->setIconSize(QSize(treeSide, treeSide));
-    emit zoomChanged(m_zoom);
+    int width = cell;
+    if (m_icons->isVisible()) {
+        // Reserva espaço para a barra vertical mesmo antes de a lista carregar.
+        const int scrollWidth = m_icons->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, m_icons);
+        const int available = m_icons->maximumViewportSize().width() - scrollWidth;
+        width = qBound(1, available, cell);
+    }
+    const QSize size(width, cell + legendHeight);
+    if (m_icons->gridSize() != size)
+        m_icons->setGridSize(size);
 }
 
 void FileTab::setGridLegends(bool size, bool date)
@@ -1886,6 +1943,8 @@ void FileTab::appendFavoriteActions(QMenu *menu, QListWidgetItem *item)
 
 bool FileTab::eventFilter(QObject *obj, QEvent *event)
 {
+    if (obj == m_icons && (event->type() == QEvent::Resize || event->type() == QEvent::Show))
+        updateGridCell();
     if (obj == m_recentesList && event->type() == QEvent::PaletteChange) {
         // Atualiza só a cor dos itens indisponíveis: não reconstrói a lista,
         // preservando seleção e posição de rolagem.

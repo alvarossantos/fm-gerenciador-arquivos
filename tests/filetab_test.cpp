@@ -26,6 +26,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QScrollBar>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QSignalBlocker>
@@ -555,9 +556,11 @@ private slots:
     void zoomChangesIconAndGridSize();
     void zoomClampsAndSurvivesModeSwitch();
     void gridLegendsReserveCellHeightAtBothZooms();
-    void gridLegendSelectedRowUsesHighlightBackground();
+    void gridSelectionUsesTintedSurfaceAndAccentBorder();
     void gridLegendToggleWithoutHeightChangeRequestsRepaint();
     void viewRefinementsAreApplied();
+    void gridCardUsesItsFullCellForSelection();
+    void listSelectionStaysContinuousBetweenColumns();
     void zoomResetRestoresInitialSizes();
     void sizeColumnCellsAreRightAligned();
     void presetChangesIconAndColumns();
@@ -2103,7 +2106,7 @@ void FileTabTest::sortSurvivesRefreshInBothViews()
     QCOMPARE(spy.at(1).at(1).value<Qt::SortOrder>(), Qt::DescendingOrder);
 }
 
-void FileTabTest::gridLegendSelectedRowUsesHighlightBackground()
+void FileTabTest::gridSelectionUsesTintedSurfaceAndAccentBorder()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
@@ -2132,12 +2135,12 @@ void FileTabTest::gridLegendSelectedRowUsesHighlightBackground()
     QStyleOptionViewItem option;
     option.initFrom(icons);
     QPalette light = option.palette;
-    const QColor highlight(20, 60, 120);
-    light.setColor(QPalette::Window, QColor(Qt::white));
-    light.setColor(QPalette::Base, QColor(Qt::white));
-    light.setColor(QPalette::Text, QColor(Qt::black));
-    light.setColor(QPalette::Highlight, highlight);
-    light.setColor(QPalette::HighlightedText, QColor(Qt::white));
+    const QColor accent(20, 60, 120);
+    light.setColor(QPalette::Window, Qt::white);
+    light.setColor(QPalette::Base, Qt::white);
+    light.setColor(QPalette::AlternateBase, QColor(245, 245, 245));
+    light.setColor(QPalette::Text, Qt::black);
+    light.setColor(QPalette::Highlight, accent);
     option.palette = light;
     option.state |= QStyle::State_Selected;
     option.rect = QRect(0, 0, 320, 80);
@@ -2150,17 +2153,9 @@ void FileTabTest::gridLegendSelectedRowUsesHighlightBackground()
 
     const QImage image = shot.toImage();
     const int legendTop = option.rect.bottom() + 1 - QFontMetrics(option.font).height();
-    const QColor background = image.pixelColor(4, legendTop + 2);
-    const auto distance = [](const QColor &a, const QColor &b) {
-        return qAbs(a.red() - b.red()) + qAbs(a.green() - b.green())
-               + qAbs(a.blue() - b.blue());
-    };
-    QVERIFY2(distance(background, highlight) < 40,
-             qPrintable(QStringLiteral("fundo da legenda: %1, esperado Highlight %2")
-                            .arg(background.name(), highlight.name())));
-    QVERIFY2(distance(background, light.color(QPalette::HighlightedText)) > 60,
-             qPrintable(QStringLiteral("fundo da legenda %1 confunde com HighlightedText")
-                            .arg(background.name())));
+    QCOMPARE(image.pixelColor(option.rect.center().x(), legendTop + 2), QColor(200, 208, 220));
+    QCOMPARE(image.pixelColor(option.rect.center().x(), 4), accent);
+    QCOMPARE(image.pixelColor(0, 0), QColor(Qt::white));
 }
 
 void FileTabTest::gridLegendToggleWithoutHeightChangeRequestsRepaint()
@@ -3424,14 +3419,14 @@ void FileTabTest::viewRefinementsAreApplied()
     auto *tree = tab.findChild<QTreeView *>();
     QVERIFY(tree);
     QCOMPARE(tree->header()->sectionResizeMode(0), QHeaderView::Stretch);
-    QVERIFY(tree->alternatingRowColors());
+    QVERIFY(!tree->alternatingRowColors());
 
     QListView *icons = nullptr;
     for (QListView *view : tab.findChildren<QListView *>())
         if (view->objectName() == QStringLiteral("fileIcons"))
             icons = view;
     QVERIFY(icons);
-    QCOMPARE(icons->spacing(), 8);
+    QCOMPARE(icons->spacing(), 0); // o delegate insere a margem entre cartões
 
     auto *places = tab.findChild<QListWidget *>(QStringLiteral("places"));
     QVERIFY(places);
@@ -3440,6 +3435,67 @@ void FileTabTest::viewRefinementsAreApplied()
     for (int col : {1, 2, 3})
         QVERIFY2(tree->model()->headerData(col, Qt::Horizontal, Qt::TextAlignmentRole).toInt() & Qt::AlignRight,
                  qPrintable(QString("coluna %1 sem alinhamento a direita").arg(col)));
+}
+
+void FileTabTest::gridCardUsesItsFullCellForSelection()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString name = QStringLiteral("a.txt");
+    QFile file(QDir(dir.path()).filePath(name));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.close();
+
+    FileTab tab(dir.path());
+    tab.resize(700, 450);
+    tab.setIconMode(true);
+    tab.show();
+    auto *icons = tab.findChild<QListView *>(QStringLiteral("fileIcons"));
+    QVERIFY(icons);
+    QTRY_COMPARE(icons->model()->rowCount(icons->rootIndex()), 1);
+    const QModelIndex index = icons->model()->index(0, 0, icons->rootIndex());
+    QCOMPARE(index.data(Qt::DisplayRole).toString(), name);
+
+    for (int zoom : {50, 100}) {
+        tab.setZoom(zoom);
+        QTRY_COMPARE(icons->visualRect(index).size(), icons->gridSize());
+        const QRect cell = icons->visualRect(index);
+        const QPoint nearBottomEdge(cell.right() - 8, cell.bottom() - 8);
+        QCOMPARE(icons->indexAt(nearBottomEdge), index);
+        icons->clearSelection();
+        QTest::mouseClick(icons->viewport(), Qt::LeftButton, Qt::NoModifier, nearBottomEdge);
+        QVERIFY(icons->selectionModel()->isSelected(index));
+    }
+
+    tab.resize(320, 450);
+    QTRY_VERIFY(icons->gridSize().width() <= icons->viewport()->width());
+    QCOMPARE(icons->indexAt(icons->visualRect(index).center()), index);
+}
+
+void FileTabTest::listSelectionStaysContinuousBetweenColumns()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFile file(QDir(dir.path()).filePath(QStringLiteral("linha.txt")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.close();
+
+    FileTab tab(dir.path());
+    tab.setStyleSheet(QStringLiteral("QTreeView::item:selected { background: #392919; border-radius: 8px; }"));
+    tab.resize(950, 400);
+    tab.show();
+    auto *tree = tab.findChild<QTreeView *>(QStringLiteral("fileList"));
+    QVERIFY(tree);
+    QTRY_COMPARE(tree->model()->rowCount(tree->rootIndex()), 1);
+    const QModelIndex index = tree->model()->index(0, 0, tree->rootIndex());
+    tree->selectionModel()->select(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+
+    const QRect name = tree->visualRect(index);
+    const QRect size = tree->visualRect(index.siblingAtColumn(1));
+    QCOMPARE(name.right() + 1, size.left());
+    const QImage image = tree->viewport()->grab().toImage();
+    QCOMPARE(image.pixelColor(name.right(), name.top() + 2), QColor(QStringLiteral("#392919")));
+    QCOMPARE(image.pixelColor(size.left(), size.top() + 2), QColor(QStringLiteral("#392919")));
 }
 
 void FileTabTest::zoomResetRestoresInitialSizes()
@@ -3911,6 +3967,7 @@ void FileTabTest::placesMenuOffersAddFavoriteWithoutFavorites()
 
     FileTab tab(dir.path());
     tab.setFavorites(&model);
+    tab.resize(560, 640); // mantém um ponto vazio para o caminho de mouse sem item
     tab.show();
     QVERIFY(QTest::qWaitForWindowExposed(&tab));
     auto *places = tab.findChild<QListWidget *>(QStringLiteral("places"));
@@ -3993,22 +4050,28 @@ void FileTabTest::placesMenuOffersAddFavoriteWithoutFavorites()
     }
     tab.resize(360, 260);
     QApplication::processEvents();
-    tab.applyUiPreferences(defaultUiPreferences(UiPreset::Advanced));
-    QListWidgetItem *pivot = nullptr;
-    for (int i = 0; i < places->count(); ++i) {
-        QListWidgetItem *it = places->item(i);
-        if (!it->isHidden() && it->data(FileTab::FavoriteIndexRole).isValid()) {
-            pivot = it;
-            break;
-        }
+    for (UiPreset preset : {UiPreset::Compact, UiPreset::Balanced, UiPreset::Advanced}) {
+        tab.applyUiPreferences(defaultUiPreferences(preset));
+        QTRY_VERIFY(places->verticalScrollBar()->maximum() > 0);
+        QListWidgetItem *entry = findPlaceItem(places, place);
+        QVERIFY(entry);
+        places->scrollToItem(entry, QAbstractItemView::PositionAtCenter);
+        places->setCurrentItem(entry);
+        const QPoint point = places->visualItemRect(entry).center();
+        QCOMPARE(places->itemAt(point), entry);
+        checkAddOnly(capturePlacesMenu([&] { openPlacesContextMenuAt(places, point); }));
+        checkAddOnly(capturePlacesMenu([&] { QTest::keyClick(places, Qt::Key_Menu); }));
+        checkAddOnly(capturePlacesMenu([&] {
+            QTest::keyClick(places, Qt::Key_F10, Qt::ShiftModifier);
+        }));
     }
+    tab.applyUiPreferences(defaultUiPreferences(UiPreset::Advanced));
+    // Posiciona por pixel para que o centro não coincida com o espaço entre itens.
+    places->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    QListWidgetItem *pivot = findPlaceItem(places, QDir(dir.path()).filePath(QStringLiteral("extra-15")));
     QVERIFY(pivot);
     places->scrollToItem(pivot, QAbstractItemView::PositionAtCenter);
-    QApplication::processEvents();
-    const QPoint center = places->viewport()->rect().center();
-    QListWidgetItem *under = places->itemAt(center);
-    QVERIFY2(under && under->data(FileTab::FavoriteIndexRole).isValid(),
-             "um favorito precisa estar sob o centro da área visível");
+    QTRY_COMPARE(places->itemAt(places->viewport()->rect().center()), pivot);
 
     places->setCurrentItem(nullptr);
     QVERIFY(!places->currentItem());

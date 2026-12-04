@@ -84,6 +84,18 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
 
     auto *tb = addToolBar(tr("Navegação"));
     m_toolbar = tb;
+    tb->setObjectName(QStringLiteral("navigationToolbar"));
+    tb->setStyleSheet(QStringLiteral(
+        "QToolBar#navigationToolbar { border: none; spacing: 4px; padding: 6px 4px;"
+        " background: palette(window); }"
+        "QWidget#breadcrumbBar, QWidget#viewButtons { border-radius: 14px;"
+        " background: palette(alternate-base); }"
+        "QWidget#viewButtons QToolButton { border: 1px solid transparent; border-radius: 11px;"
+        " padding: 4px; background: transparent; color: palette(button-text); }"
+        "QWidget#viewButtons QToolButton:hover { background: palette(button); }"
+        "QWidget#viewButtons QToolButton:checked { background: palette(highlight);"
+        " color: palette(highlighted-text); }"
+        "QWidget#viewButtons QToolButton:focus { border-color: palette(highlight); }"));
     tb->setMovable(false);
     tb->setToolButtonStyle(Qt::ToolButtonIconOnly);
 
@@ -124,6 +136,8 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_pathContainer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
     m_pathBar = new QWidget(m_pathContainer);
+    m_pathBar->setObjectName(QStringLiteral("breadcrumbBar"));
+    m_pathBar->setAttribute(Qt::WA_StyledBackground);
     m_pathLayout = new QHBoxLayout(m_pathBar);
     m_pathLayout->setContentsMargins(4, 0, 4, 0);
     m_pathLayout->setSpacing(2);
@@ -145,6 +159,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_pathEdit->hide();
     pathContainerLayout->addWidget(m_pathEdit);
     tb->addWidget(m_pathContainer);
+    m_pathBar->installEventFilter(this);
 
     m_viewMenuButton = new QToolButton(tb);
     m_viewMenuButton->setObjectName(QStringLiteral("viewMenuButton"));
@@ -157,12 +172,13 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_viewMenu->setObjectName(QStringLiteral("viewMenu"));
     m_viewMenuButton->setMenu(m_viewMenu);
     m_viewMenuButton->installEventFilter(this);
-    tb->addWidget(m_viewMenuButton);
 
-    m_listAct = tb->addAction(QIcon::fromTheme("view-list-details"), tr("Lista detalhada"));
+    m_listAct = new QAction(icon("view-list-details", QStyle::SP_FileDialogDetailedView),
+                            tr("Lista detalhada"), this);
     m_listAct->setObjectName(QStringLiteral("listViewAction"));
     m_listAct->setCheckable(true);
-    m_iconsAct = tb->addAction(QIcon::fromTheme("view-list-icons"), tr("Grade de ícones"));
+    m_iconsAct = new QAction(icon("view-list-icons", QStyle::SP_FileDialogListView),
+                             tr("Grade de ícones"), this);
     m_iconsAct->setObjectName(QStringLiteral("gridViewAction"));
     m_iconsAct->setCheckable(true);
     m_iconsAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_1));
@@ -171,6 +187,21 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_viewModeGroup->addAction(m_listAct);
     m_viewModeGroup->addAction(m_iconsAct);
     m_listAct->setChecked(true);
+    auto *viewButtons = new QWidget(tb);
+    viewButtons->setObjectName(QStringLiteral("viewButtons"));
+    viewButtons->setAttribute(Qt::WA_StyledBackground);
+    auto *viewLayout = new QHBoxLayout(viewButtons);
+    viewLayout->setContentsMargins(2, 2, 2, 2);
+    viewLayout->setSpacing(2);
+    for (QAction *action : {m_listAct, m_iconsAct}) {
+        auto *button = new QToolButton(viewButtons);
+        button->setDefaultAction(action);
+        button->setAccessibleName(action->text());
+        button->setFocusPolicy(Qt::TabFocus);
+        viewLayout->addWidget(button);
+    }
+    m_viewButtonsAction = tb->addWidget(viewButtons);
+    tb->addWidget(m_viewMenuButton);
     m_previewAct = tb->addAction(QIcon::fromTheme("view-preview"), tr("Painel de pré-visualização (F11)"));
     m_previewAct->setCheckable(true);
     m_previewAct->setShortcut(QKeySequence(Qt::Key_F11));
@@ -518,13 +549,13 @@ void MainWindow::syncToolbarActions()
     m_viewMenuButton->setToolButtonStyle(menuStyle);
 
     const bool compact = m_ui.preset == UiPreset::Compact || narrow;
-    const bool showView = !compact;
+    m_viewButtonsAction->setVisible(!compact);
     const bool showNew = m_ui.preset != UiPreset::Compact && !narrow;
     const bool showExtras = m_ui.preset == UiPreset::Advanced && !narrow;
 
     struct Rule { QAction *action; bool visible; };
     const Rule rules[] = {
-        {m_listAct, showView}, {m_iconsAct, showView}, {m_previewAct, showExtras}, {m_hiddenAct, showExtras},
+        {m_previewAct, showExtras}, {m_hiddenAct, showExtras},
         {m_zoomInAct, showExtras}, {m_zoomOutAct, showExtras}, {m_zoomResetAct, showExtras},
         {m_newTabAct, showNew},
     };
@@ -880,6 +911,8 @@ void MainWindow::rebuildBreadcrumb()
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_pathBar && event->type() == QEvent::Resize)
+        QTimer::singleShot(0, this, &MainWindow::rebuildBreadcrumb);
     if ((event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)
         && (watched == m_filesMenuButton || watched == m_viewMenuButton)) {
         auto *key = static_cast<QKeyEvent *>(event);
