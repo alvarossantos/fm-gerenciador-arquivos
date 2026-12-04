@@ -271,7 +271,10 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_hiddenAct->setCheckable(true);
     m_hiddenAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_H));
     m_zoomInAct = tb->addAction(tr("Aumentar zoom"));
-    m_zoomInAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Plus));
+    // Ctrl+= cobre layouts em que o "+" exige Shift (ABNT2 e afins): a tecla
+    // "=" sem Shift chega como Key_Equal e não casa com Ctrl++.
+    m_zoomInAct->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Plus),
+                               QKeySequence(Qt::CTRL | Qt::Key_Equal)});
     m_zoomOutAct = tb->addAction(tr("Diminuir zoom"));
     m_zoomOutAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Minus));
     m_zoomResetAct = tb->addAction(tr("Zoom original"));
@@ -936,8 +939,12 @@ void MainWindow::openShortcutsDialog()
         if (action->text().isEmpty())
             continue;
         QString line = action->text();
-        if (!action->shortcut().isEmpty())
-            line += QStringLiteral("\t") + action->shortcut().toString(QKeySequence::NativeText);
+        QStringList shortcuts;
+        for (const QKeySequence &sequence : action->shortcuts())
+            if (!sequence.isEmpty())
+                shortcuts << sequence.toString(QKeySequence::NativeText);
+        if (!shortcuts.isEmpty())
+            line += QStringLiteral("\t") + shortcuts.join(QStringLiteral(", "));
         lines << line;
     }
     QMessageBox::information(this, tr("Atalhos de teclado"), lines.join(QLatin1Char('\n')));
