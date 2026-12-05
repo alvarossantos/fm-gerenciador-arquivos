@@ -106,6 +106,15 @@ if(BUILD_TESTING)
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/settings_migration_e2e.sh $<TARGET_FILE:prisma>)
   set_tests_properties(settings_migration_e2e PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     TIMEOUT 300)
+  # Segunda execução usando o binário instalado em um prefixo temporário, para
+  # cobrir o disparo pelo .desktop instalado (exe = <prefixo>/bin/prisma).
+  add_test(NAME settings_launcher_e2e
+    COMMAND ${CMAKE_COMMAND} -E env
+      PRISMA_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/install-prefix
+      PRISMA_SOURCE_BIN=$<TARGET_FILE:prisma>
+      bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/settings_launcher_e2e.sh)
+  set_tests_properties(settings_launcher_e2e PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 300)
 
   add_executable(operations_test tests/operations_test.cpp src/FileOperations.cpp src/OperationsManager.cpp src/OperationsPanel.cpp)
   target_include_directories(operations_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

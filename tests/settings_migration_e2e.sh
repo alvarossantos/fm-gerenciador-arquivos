@@ -106,77 +106,72 @@ grep -qF 'prismaPalette=Nord' "$xdg6/prisma/prisma.conf" || fail "retry não mig
 echo "ok: falha clara, sem perfil parcial, retry funciona"
 
 echo "== 7. disparo pelo lançador instalado (.desktop) =="
-apps=/tmp/prisma-e2e-apps/share/applications
-rm -rf /tmp/prisma-e2e-apps /tmp/prisma-e2e-xdg-launch /tmp/prisma-e2e-pasta
-mkdir -p "$apps" /tmp/prisma-e2e-pasta
-xdg7=/tmp/prisma-e2e-xdg-launch; mkdir -p "$xdg7"
-# Lançador instalado no prefixo quando existir; senão, o do fonte.
-if [ -f /tmp/opencode/prisma-prefix/share/applications/prisma.desktop ]; then
-    cp /tmp/opencode/prisma-prefix/share/applications/prisma.desktop "$apps/"
-elif [ -f packaging/prisma.desktop ]; then
-    cp packaging/prisma.desktop "$apps/"
-else
-    echo "skip: sem lançador para disparar"
+# Uso: settings_migration_e2e.sh <binario-build> [binario-instalado]
+# O segundo argumento, quando presente, prova o disparo pelo prefixo instalado.
+launch_bins="$bin"
+if [ -n "${2:-}" ] && [ -x "${2:-}" ]; then
+    launch_bins="$bin $2"
 fi
-launcher_pid=""
-spawned=""
-cleanup_launcher() {
-    [ -n "$spawned" ] && kill "$spawned" 2>/dev/null
-    [ -n "$launcher_pid" ] && kill "$launcher_pid" 2>/dev/null
-    return 0
-}
-if command -v gio >/dev/null 2>&1 && [ -f "$apps/prisma.desktop" ]; then
+for launcher_bin in $launch_bins; do
+    label=$(basename "$(dirname "$launcher_bin")")
+    echo "   [$label] $launcher_bin"
+    launcher_dir=$(dirname "$launcher_bin")
+    apps=/tmp/prisma-e2e-apps-$(basename "$launcher_dir")
+    rm -rf "$apps" /tmp/prisma-e2e-xdg-launch /tmp/prisma-e2e-pasta
+    mkdir -p "$apps/share/applications"
+    xdg7=/tmp/prisma-e2e-xdg-launch; mkdir -p "$xdg7"
+    mkdir -p /tmp/prisma-e2e-pasta
+    # Lançador do prefixo instalado quando houver; senão, o do fonte.
+    if [ -f "$launcher_dir/../share/applications/prisma.desktop" ]; then
+        cp "$launcher_dir/../share/applications/prisma.desktop" "$apps/share/applications/"
+    elif [ -f /tmp/opencode/prisma-prefix/share/applications/prisma.desktop ]; then
+        cp /tmp/opencode/prisma-prefix/share/applications/prisma.desktop "$apps/share/applications/"
+    else
+        cp packaging/prisma.desktop "$apps/share/applications/" 2>/dev/null || true
+    fi
+    [ -f "$apps/share/applications/prisma.desktop" ] || fail "sem lançador para $label"
+
+    launcher_pid=""
+    spawned=""
     # Saída do lançador em arquivo: um neto segurando o pipe de stdout faria
     # o CTest esperar até o timeout.
-    XDG_DATA_HOME=/tmp/prisma-e2e-apps XDG_CONFIG_HOME="$xdg7"         QT_QPA_PLATFORM=offscreen PATH="$(dirname "$bin"):$PATH"         gio launch "$apps/prisma.desktop" /tmp/prisma-e2e-pasta \
+    XDG_DATA_HOME="$apps" XDG_CONFIG_HOME="$xdg7" QT_QPA_PLATFORM=offscreen \
+        PATH="$launcher_dir:$PATH" \
+        gio launch "$apps/share/applications/prisma.desktop" /tmp/prisma-e2e-pasta \
             > /tmp/prisma-e2e-launcher.log 2>&1 &
     launcher_pid=$!
     for _ in $(seq 1 60); do
         spawned=""
-        for pid in $(pgrep -f "$(basename "$bin")" || true); do
+        for pid in $(pgrep -f 'prisma' || true); do
             [ "$pid" = "$$" ] && continue
-            [ "$pid" = "$PPID" ] && continue
-            [ "$(readlink "/proc/$pid/exe" 2>/dev/null || true)" = "$bin" ] && { spawned=$pid; break; }
+            [ "$(readlink "/proc/$pid/exe" 2>/dev/null || true)" = "$launcher_bin" ] && { spawned=$pid; break; }
         done
         [ -n "$spawned" ] && break
         sleep 0.25
     done
     if [ -z "$spawned" ]; then
-        cleanup_launcher
+        [ -n "$launcher_pid" ] && kill "$launcher_pid" 2>/dev/null
         cat /tmp/prisma-e2e-launcher.log
-        fail "lançador não acionou o executável"
+        fail "lançador não acionou $launcher_bin"
     fi
-    ok_proc=1
-    for _ in $(seq 1 40); do
-        [ -r "/proc/$spawned/cmdline" ] || [ -r "/proc/$spawned/stat" ] || continue
-        ok_proc=1; break
-    done
-    [ -r "/proc/$spawned/cmdline" ] || { cleanup_launcher; fail "processo do lançador não inspecionável"; }
     cmdline=$(tr '\0' ' ' < "/proc/$spawned/cmdline")
     exe=$(readlink "/proc/$spawned/exe" 2>/dev/null || true)
     echo "   processo: $cmdline"
     echo "   exe: $exe"
     case "$cmdline" in
-        *"prisma /tmp/prisma-e2e-pasta"*|*"prisma "/tmp/prisma-e2e-pasta*) : ;;
-        *) cleanup_launcher; fail "lançador não passou a pasta: $cmdline" ;;
+        *"prisma /tmp/prisma-e2e-pasta"*) : ;;
+        *) kill "$spawned" "$launcher_pid" 2>/dev/null; fail "lançador não passou a pasta: $cmdline" ;;
     esac
-    case "$exe" in
-        "$bin") : ;;
-        *) cleanup_launcher; fail "executável inesperado: $exe" ;;
-    esac
-    # Deixa o app terminar a inicialização e criar o perfil antes de encerrar.
+    [ "$exe" = "$launcher_bin" ] || { kill "$spawned" "$launcher_pid" 2>/dev/null; fail "executável inesperado: $exe"; }
     for _ in $(seq 1 40); do
         [ -f "$xdg7/prisma/prisma.conf" ] && break
         sleep 0.25
     done
-    cleanup_launcher
-    [ -f "$xdg7/prisma/prisma.conf" ] || fail "perfil não criado pela abertura via lançador"
-    echo "ok: lançador instalado acionou $exe com a pasta"
-elif command -v gio >/dev/null 2>&1; then
-    echo "skip: sem lançador para disparar"
-else
-    echo "ok: (gio ausente, disparo do lançador coberto na validação manual)"
-fi
+    kill "$spawned" "$launcher_pid" 2>/dev/null
+    wait "$launcher_pid" 2>/dev/null
+    [ -f "$xdg7/prisma/prisma.conf" ] || fail "perfil não criado pela abertura via lançador ($label)"
+    echo "   ok: lançador acionou $exe com a pasta"
+done
 
 echo "== 8. prisma <pasta> e encerramento =="
 mkdir -p /tmp/prisma-e2e-args/sub
