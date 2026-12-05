@@ -29,11 +29,12 @@ class QMenu;
 class QPoint;
 class QMenu;
 class QProcess;
-class QProgressDialog;
+class QResizeEvent;
 class QPushButton;
 class QShortcut;
 class QStackedWidget;
 class QTreeView;
+class QToolButton;
 class DensityDelegate;
 class GridLegendDelegate;
 class PropertiesDialog;
@@ -123,6 +124,9 @@ public:
     bool canGoBack() const { return m_histIdx > 0; }
     bool canGoForward() const { return m_histIdx < m_history.size() - 1; }
 
+    QString folderFilter() const { return m_folderFilter; }
+    void setFolderFilter(const QString &text);
+    void populateNewMenu(QMenu *menu);
     bool goTo(const QString &path, bool addHistory = true);
     void refreshModel();
     void back();
@@ -158,16 +162,22 @@ signals:
     void customizeRequested();
     void operationRequested(const FileOps::Request &request);
     void restoreFinished(bool restored);
+    void archiveStarted(QProcess *process, QString caption, std::function<void()> cancel);
+    void archiveFinished(QProcess *process, QString status);
 
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
     bool blockHomeAction();
 
 private slots:
     void handleRestoreFinished(const TrashItem &item, RestoreStatus status, const QString &detail);
+    void updateGridCell();
+    void applyFolderFilter();
     void rebuildPlaces();
     void rebuildHome();
     void rebuildRecentes();
+    void clearRecentes();
     void toggleFavoritesSection();
     void showPlacesContextMenu(const QPoint &pos, QListWidgetItem *target = nullptr);
     void applyFavoriteOrder();
@@ -183,6 +193,7 @@ public:
 private:
     QAbstractItemView *currentView() const;
     QString pathOf(const QModelIndex &proxyIndex) const;
+    void trackFolderFilterModel(ThumbnailProxy *proxy);
     void addViewMenu(QMenu *menu);
     void addOpenWithMenu(QMenu *menu, const QString &path);
     void launchProgram(const QString &program, const QStringList &args, const QString &cwd,
@@ -210,8 +221,8 @@ private:
     enum class BsdtarOperation { Extract, Compress };
     void compress(const QStringList &paths);
     void extract(const QString &archive, bool intoFolder);
-    QProcess *runBsdtar(const QStringList &args, const QString &okMessage,
-                        QProgressDialog *progress = nullptr, const QString &scratch = QString(),
+    QProcess *runBsdtar(const QStringList &args, const QString &okMessage, const QString &caption,
+                        const QString &scratch = QString(),
                         std::function<bool()> publish = {},
                         const std::shared_ptr<bool> &keepScratch = {},
                         BsdtarOperation operation = BsdtarOperation::Extract,
@@ -230,6 +241,9 @@ private:
     QStackedWidget *m_stack;
     QWidget *m_homePage = nullptr;
     QListWidget *m_homeLocations = nullptr;
+    QListWidget *m_homeRecentes = nullptr;
+    QToolButton *m_homeClearRecentes = nullptr;
+    QString m_folderFilter;
     QWidget *m_recentesPage = nullptr;
     QListWidget *m_recentesList = nullptr;
     QPushButton *m_clearRecentesButton = nullptr;
@@ -250,7 +264,6 @@ private:
     Qt::SortOrder m_sortOrder = Qt::AscendingOrder;
     QSize m_treeIconBase;
     QSize m_gridIconBase;
-    QSize m_gridBase;
     bool m_gridSizeLegend = false;
     bool m_gridDateLegend = false;
     bool m_operationsEnabled = false;

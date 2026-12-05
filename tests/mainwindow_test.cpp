@@ -37,6 +37,7 @@
 #include <QPoint>
 #include <QPointer>
 #include <QScopeGuard>
+#include <QProcess>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QScrollBar>
@@ -62,6 +63,7 @@
 #include "FileTab.h"
 #include "MainWindow.h"
 #include "OperationsManager.h"
+#include "PrismaIcons.h"
 #include "RecentesModel.h"
 #include "ThemeManager.h"
 #include "UiPreferences.h"
@@ -496,9 +498,16 @@ private slots:
     void tabBarHiddenWithSingleTab();
     void closingDownToOneTabHidesBarAgain();
     void zoomActionsReachActiveTab();
+    void zoomShortcutsFireFromKeyboard();
+    void zoomMenuItemsReachActiveTab();
+    void shortcutsDialogListsZoomAlternatives();
     void zoomActionsApplyToAllTabs();
     void newTabInheritsCurrentZoom();
     void viewMenuSeparatesZoomFromGridLegends();
+    void prismaIconResourcesAreEmbedded();
+    void toolbarIconsFollowThemePalette();
+    void menusUseRoundedPopupAttributes();
+    void systemPaletteChangeRetintsToolbarIcons();
     void shortcutActionsHaveReadableLabels();
     void viewModeSwitchesBothWaysFromToolbarAndContextMenu();
     void viewMenuSharesToolbarStateAcrossTabs();
@@ -553,6 +562,16 @@ private slots:
     void recentesClearCancelKeepsHistory();
     void recentesRowShowsNameAndFolderAndCopiesPath();
     void recentesUnavailableEntryIsMarked();
+    void themeMenuOffersThreeModes();
+    void themeModeSwitchPersistsAndApplies();
+    void newWindowDoesNotReactivatePreviousSourceAfterModeSwitch();
+    void prismaCatalogActionsApplyPalette();
+    void prismaImportPersistsAndApplies();
+    void newWindowEnvironmentDropsInheritedShellFile();
+    void themeShellActionAvailableWithoutSavedFile();
+    void cliThemeFileDoesNotOverwriteSavedMode();
+    void interfacePresetKeepsThemeMode();
+    void recentesSelectionAndScrollSurviveThemeModeSwitch();
     void recentesExecutableChooserLaunchAndCancel();
     void recentesCopyShortcutCopiesPath();
     void recentesTruncatedAtTwoEightyPixels();
@@ -1165,6 +1184,153 @@ void MainWindowTest::zoomActionsReachActiveTab()
     QCOMPARE(tab->zoom(), 100);
 }
 
+void MainWindowTest::zoomShortcutsFireFromKeyboard()
+{
+    TempConfig config;
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    for (const QString &name : {QStringLiteral("a.txt"), QStringLiteral("b.txt"),
+                                QStringLiteral("c.txt")}) {
+        QFile f(root.filePath(name));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("x");
+    }
+
+    MainWindow w(root.path());
+    w.resize(1000, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    QApplication::processEvents();
+
+    auto *tabs = w.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    auto *tab = static_cast<FileTab *>(tabs->widget(0));
+    QVERIFY(tab);
+    auto *listAct = w.findChild<QAction *>(QStringLiteral("listViewAction"));
+    auto *gridAct = w.findChild<QAction *>(QStringLiteral("gridViewAction"));
+    QVERIFY(listAct && gridAct);
+
+    struct Combo {
+        const char *label;
+        Qt::Key key;
+        Qt::KeyboardModifiers mods;
+        int expected;
+    };
+    const Combo combos[] = {
+        {"Ctrl++", Qt::Key_Plus, Qt::ControlModifier, 125},
+        {"Ctrl+=", Qt::Key_Equal, Qt::ControlModifier, 125},
+        {"Ctrl+Num++", Qt::Key_Plus, Qt::ControlModifier | Qt::KeypadModifier, 125},
+        {"Ctrl+-", Qt::Key_Minus, Qt::ControlModifier, 75},
+        {"Ctrl+Num+-", Qt::Key_Minus, Qt::ControlModifier | Qt::KeypadModifier, 75},
+        {"Ctrl+0", Qt::Key_0, Qt::ControlModifier, 100},
+    };
+
+    QStringList failures;
+    for (const QString &preset : {QStringLiteral("Equilibrada"), QStringLiteral("Compacta")}) {
+        QVERIFY2(choosePreset(&w, preset), qPrintable(preset));
+        QApplication::processEvents();
+        for (bool grid : {false, true}) {
+            (grid ? gridAct : listAct)->trigger();
+            QApplication::processEvents();
+            auto *view = tab->findChild<QAbstractItemView *>(
+                grid ? QStringLiteral("fileIcons") : QStringLiteral("fileList"));
+            QVERIFY2(view && view->isVisible(), "vista de arquivos nao localizada");
+            view->setFocus(Qt::OtherFocusReason);
+            QApplication::processEvents();
+            for (const Combo &combo : combos) {
+                tab->setZoom(combo.expected == 100 ? 150 : 100);
+                QApplication::processEvents();
+                QTest::keyClick(w.windowHandle(), combo.key, combo.mods);
+                QApplication::processEvents();
+                if (tab->zoom() != combo.expected) {
+                    failures << QStringLiteral("%1/%2/%3: esperado %4, obtido %5")
+                                    .arg(preset,
+                                         grid ? QStringLiteral("grade") : QStringLiteral("lista"),
+                                         QLatin1String(combo.label))
+                                    .arg(combo.expected)
+                                    .arg(tab->zoom());
+                }
+            }
+        }
+    }
+    QVERIFY2(failures.isEmpty(), qPrintable(failures.join(QStringLiteral(" | "))));
+}
+
+void MainWindowTest::shortcutsDialogListsZoomAlternatives()
+{
+    TempConfig config;
+    QTemporaryDir root;
+    QVERIFY(QDir().mkpath(root.path()));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto *shortcuts = w.findChild<QAction *>(QStringLiteral("shortcutsAction"));
+    QVERIFY(shortcuts);
+
+    QString text;
+    QTimer::singleShot(0, [&text] {
+        for (QWidget *widget : QApplication::topLevelWidgets()) {
+            if (auto *box = qobject_cast<QMessageBox *>(widget)) {
+                text = box->text();
+                box->accept();
+                return;
+            }
+        }
+    });
+    shortcuts->trigger();
+
+    QVERIFY2(text.contains(QStringLiteral("Aumentar zoom")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("Ctrl++")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("Ctrl+=")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("Diminuir zoom")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("Ctrl+-")), qPrintable(text));
+}
+
+void MainWindowTest::zoomMenuItemsReachActiveTab()
+{
+    TempConfig config;
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QFile file(root.filePath(QStringLiteral("a.txt")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("x");
+    file.close();
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QApplication::processEvents();
+
+    auto *tabs = w.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    auto *tab = static_cast<FileTab *>(tabs->widget(0));
+    QVERIFY(tab);
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("viewMenu"));
+    QVERIFY(menu);
+    auto *zoomIn = menuAction(menu, QStringLiteral("Aumentar zoom"));
+    auto *zoomOut = menuAction(menu, QStringLiteral("Diminuir zoom"));
+    auto *zoomReset = menuAction(menu, QStringLiteral("Zoom original"));
+    QVERIFY(zoomIn && zoomOut && zoomReset);
+
+    auto activate = [menu](QAction *action) {
+        menu->setActiveAction(action);
+        QTest::keyClick(menu, Qt::Key_Return);
+        QApplication::processEvents();
+    };
+
+    QCOMPARE(tab->zoom(), 100);
+    activate(zoomIn);
+    QCOMPARE(tab->zoom(), 125);
+    activate(zoomOut);
+    QCOMPARE(tab->zoom(), 100);
+    tab->setZoom(200);
+    activate(zoomReset);
+    QCOMPARE(tab->zoom(), 100);
+}
+
 void MainWindowTest::zoomActionsApplyToAllTabs()
 {
     QTemporaryDir root;
@@ -1249,6 +1415,150 @@ void MainWindowTest::viewMenuSeparatesZoomFromGridLegends()
                                    QStringLiteral("---"), size->text(), date->text()};
     QVERIFY(labels.size() >= expectedTail.size());
     QCOMPARE(labels.mid(labels.size() - expectedTail.size()), expectedTail);
+}
+
+void MainWindowTest::prismaIconResourcesAreEmbedded()
+{
+    QVERIFY(QFile::exists(QStringLiteral(":/icons/back.svg")));
+
+    const QIcon icon = PrismaIcons::icon(QStringLiteral("back"));
+    QVERIFY(!icon.isNull());
+    const QPixmap pixmap = icon.pixmap(24, 24);
+    QVERIFY(!pixmap.isNull());
+
+    const QImage image = pixmap.toImage();
+    const QColor expected = QApplication::palette().color(QPalette::ButtonText);
+    bool tinted = false;
+    for (int y = 0; y < image.height() && !tinted; ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const QColor color = image.pixelColor(x, y);
+            // QIcon may round RGB components when converting the pixmap.
+            if (color.alpha() > 200
+                && qAbs(color.red() - expected.red()) <= 4
+                && qAbs(color.green() - expected.green()) <= 4
+                && qAbs(color.blue() - expected.blue()) <= 4) {
+                tinted = true;
+                break;
+            }
+        }
+    }
+    QVERIFY(tinted);
+
+    QVERIFY(PrismaIcons::icon(QStringLiteral("nao-existe")).isNull());
+}
+
+void MainWindowTest::toolbarIconsFollowThemePalette()
+{
+    TempConfig config;
+    const QPalette originalPalette = qApp->palette();
+    const QString originalStyle = qApp->styleSheet();
+    const auto restore = qScopeGuard([&originalPalette, &originalStyle] {
+        qApp->setPalette(originalPalette);
+        qApp->setStyleSheet(originalStyle);
+        PrismaIcons::clearCache();
+    });
+    MainWindow w(QDir::homePath());
+    w.show();
+
+    QAction *back = findAction(&w, QStringLiteral("Voltar"));
+    QVERIFY(back);
+    QVERIFY(!back->icon().isNull());
+    const QImage before = back->icon().pixmap(24, 24).toImage();
+
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    QVERIFY(menu);
+    menuAction(menu, QStringLiteral("Nord"))->trigger();
+    QApplication::processEvents();
+
+    const QImage after = back->icon().pixmap(24, 24).toImage();
+    QVERIFY(before != after);
+
+    const QColor expected = QApplication::palette().color(QPalette::ButtonText);
+    bool tinted = false;
+    for (int y = 0; y < after.height() && !tinted; ++y) {
+        for (int x = 0; x < after.width(); ++x) {
+            const QColor color = after.pixelColor(x, y);
+            if (color.alpha() > 200 && color.rgb() == expected.rgb()) {
+                tinted = true;
+                break;
+            }
+        }
+    }
+    QVERIFY(tinted);
+}
+
+void MainWindowTest::menusUseRoundedPopupAttributes()
+{
+    TempConfig config;
+    MainWindow w(QDir::homePath());
+    w.show();
+
+    for (const QString &name : {QStringLiteral("filesMenu"), QStringLiteral("viewMenu"),
+                                QStringLiteral("interfaceMenu"), QStringLiteral("appearanceMenu"),
+                                QStringLiteral("themeMenu"), QStringLiteral("showAllTabsMenu")}) {
+        auto *menu = w.findChild<QMenu *>(name);
+        QVERIFY2(menu, qPrintable(name));
+        QVERIFY2(menu->testAttribute(Qt::WA_TranslucentBackground), qPrintable(name));
+        QVERIFY2(menu->windowFlags().testFlag(Qt::FramelessWindowHint), qPrintable(name));
+    }
+}
+
+void MainWindowTest::systemPaletteChangeRetintsToolbarIcons()
+{
+    TempConfig config;
+    const QPalette originalPalette = qApp->palette();
+    const QString originalStyle = qApp->styleSheet();
+    const auto restore = qScopeGuard([&originalPalette, &originalStyle] {
+        qApp->setPalette(originalPalette);
+        qApp->setStyleSheet(originalStyle);
+        PrismaIcons::clearCache();
+    });
+
+    ThemeManager theme;
+    MainWindow w(QDir::homePath());
+    w.setThemeManager(&theme);
+    w.show();
+
+    QAction *back = findAction(&w, QStringLiteral("Voltar"));
+    QVERIFY(back);
+    QVERIFY(!back->icon().isNull());
+
+    QPalette changed = qApp->palette();
+    changed.setColor(QPalette::ButtonText, QColor(QStringLiteral("#12ab34")));
+    changed.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(QStringLiteral("#8899aa")));
+    qApp->setPalette(changed);
+    QApplication::processEvents();
+
+    const QColor expected = QApplication::palette().color(QPalette::ButtonText);
+    const QColor expectedDisabled =
+        QApplication::palette().color(QPalette::Disabled, QPalette::ButtonText);
+    QCOMPARE(expected, QColor(QStringLiteral("#12ab34")));
+    QCOMPARE(expectedDisabled, QColor(QStringLiteral("#8899aa")));
+
+    // QIcon::pixmap pode converter a cor para o espaço do dispositivo; tolerar
+    // alguns níveis mantém o teste estável sem aceitar a cor antiga.
+    const auto close = [](const QColor &a, const QColor &b, int tolerance) {
+        return qAbs(a.red() - b.red()) <= tolerance
+            && qAbs(a.green() - b.green()) <= tolerance
+            && qAbs(a.blue() - b.blue()) <= tolerance;
+    };
+    const auto hasTint = [&close](const QImage &image, const QColor &color) {
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor pixel = image.pixelColor(x, y);
+                if (pixel.alpha() > 200 && close(pixel, color, 4))
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    const QImage normal = back->icon().pixmap(24, 24).toImage();
+    const QImage disabled = back->icon().pixmap(24, 24, QIcon::Disabled).toImage();
+    QVERIFY2(hasTint(normal, expected),
+             "ícone ativo da toolbar manteve a cor da paleta anterior em modo Sistema");
+    QVERIFY2(hasTint(disabled, expectedDisabled),
+             "ícone desabilitado da toolbar manteve a cor da paleta anterior em modo Sistema");
 }
 
 void MainWindowTest::viewMenuSharesToolbarStateAcrossTabs()
@@ -4099,6 +4409,270 @@ void MainWindowTest::recentesUnavailableEntryIsMarked()
     QCOMPARE(list->count(), 1);
     QVERIFY(list->item(0)->font().strikeOut());
     QCOMPARE(list->item(0)->toolTip(), QDir::cleanPath(file));
+}
+
+void MainWindowTest::themeMenuOffersThreeModes()
+{
+    TempConfig config;
+    MainWindow w(QDir::homePath());
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    QVERIFY(menu);
+    QVERIFY(menuAction(menu, QStringLiteral("Seguir o sistema")));
+    QVERIFY(menuAction(menu, QStringLiteral("Seguir tema da shell")));
+    QVERIFY(menuAction(menu, QStringLiteral("Angel")));
+    QVERIFY(menuAction(menu, QStringLiteral("Importar JSON…")));
+}
+
+void MainWindowTest::themeModeSwitchPersistsAndApplies()
+{
+    TempConfig config;
+    MainWindow w(QDir::homePath());
+    w.show();
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    const int windowBefore = qApp->palette().color(QPalette::Window).value();
+    QAction *prisma = menuAction(menu, QStringLiteral("Nord"));
+    QVERIFY(prisma);
+    prisma->trigger();
+    QApplication::processEvents();
+
+    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+    QCOMPARE(s.value(QStringLiteral("theme/mode")).toString(), QStringLiteral("prisma"));
+    QCOMPARE(s.value(QStringLiteral("theme/prismaPalette")).toString(), QStringLiteral("nord"));
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#2e3440")));
+    QVERIFY(windowBefore != qApp->palette().color(QPalette::Window).value());
+
+    QAction *system = menuAction(menu, QStringLiteral("Seguir o sistema"));
+    QVERIFY(system);
+    system->trigger();
+    QApplication::processEvents();
+    QCOMPARE(s.value(QStringLiteral("theme/mode")).toString(), QStringLiteral("system"));
+    QCOMPARE(qApp->styleSheet(), QString());
+}
+
+void MainWindowTest::newWindowDoesNotReactivatePreviousSourceAfterModeSwitch()
+{
+    TempConfig config;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("paleta.json"));
+    { QFile f(file); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("{}"); }
+    MainWindow w(QDir::homePath());
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    QString chosen = file;
+    MainWindow::setShellFileDialogHookForTests([&chosen] { return chosen; });
+    const auto reset = qScopeGuard([] { MainWindow::setShellFileDialogHookForTests({}); });
+    menuAction(menu, QStringLiteral("Seguir tema da shell"))->trigger();
+    QApplication::processEvents();
+    QSignalSpy windows(&w, &MainWindow::newWindowRequested);
+    menuAction(menu, QStringLiteral("Nord"))->trigger();
+    QApplication::processEvents();
+    findAction(&w, QStringLiteral("Nova janela"))->trigger();
+    QCOMPARE(windows.count(), 1);
+    const QStringList args = windows.at(0).at(0).toStringList();
+    QVERIFY2(!args.contains(QStringLiteral("--theme-file")),
+             qPrintable(args.join(QStringLiteral(" "))));
+}
+
+void MainWindowTest::prismaCatalogActionsApplyPalette()
+{
+    TempConfig config;
+    MainWindow w(QDir::homePath());
+    w.show();
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    const QPalette before = qApp->palette();
+    menuAction(menu, QStringLiteral("Angel"))->trigger();
+    QApplication::processEvents();
+    QVERIFY(qApp->palette() != before);
+}
+
+void MainWindowTest::prismaImportPersistsAndApplies()
+{
+    TempConfig config;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString import = dir.filePath(QStringLiteral("importada.json"));
+    { QFile f(import); QVERIFY(f.open(QIODevice::WriteOnly));
+      f.write(QStringLiteral("{\"surface\":\"#101014\",\"primary\":\"#66AA88\"}").toUtf8()); }
+
+    MainWindow w(QDir::homePath());
+    w.show();
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    MainWindow::setPrismaImportHookForTests([&import] { return import; });
+    const auto reset = qScopeGuard([] { MainWindow::setPrismaImportHookForTests({}); });
+    menuAction(menu, QStringLiteral("Importar JSON…"))->trigger();
+    QApplication::processEvents();
+
+    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+    QCOMPARE(s.value(QStringLiteral("theme/mode")).toString(), QStringLiteral("prisma"));
+    QCOMPARE(s.value(QStringLiteral("theme/prismaImportFile")).toString(), import);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#101014")));
+}
+
+void MainWindowTest::newWindowEnvironmentDropsInheritedShellFile()
+{
+    // Processo original iniciado com FM_THEME_FILE (modo Shell forçado): a
+    // janela filha não pode reativar o JSON herdado. O ambiente do processo
+    // atual fica intacto — só o filho recebe o ambiente preparado.
+    TempConfig config;
+    {
+        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+        s.setValue(QStringLiteral("theme/mode"), QStringLiteral("shell"));
+    }
+    const QByteArray oldEnv = qgetenv("FM_THEME_FILE");
+    qputenv("FM_THEME_FILE", "/tmp/paleta-herdada.json");
+    const auto restoreEnv = qScopeGuard([&oldEnv] {
+        if (oldEnv.isNull())
+            qunsetenv("FM_THEME_FILE");
+        else
+            qputenv("FM_THEME_FILE", oldEnv);
+    });
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("paleta.json"));
+    { QFile f(file); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("{}"); }
+
+    MainWindow w(QDir::homePath());
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    QString chosen = file;
+    MainWindow::setShellFileDialogHookForTests([&chosen] { return chosen; });
+    const auto reset = qScopeGuard([] { MainWindow::setShellFileDialogHookForTests({}); });
+    menuAction(menu, QStringLiteral("Seguir tema da shell"))->trigger();
+    QApplication::processEvents();
+    QCOMPARE(qgetenv("FM_THEME_FILE"), QByteArray("/tmp/paleta-herdada.json"));
+
+    menuAction(menu, QStringLiteral("Seguir o sistema"))->trigger();
+    QApplication::processEvents();
+    QCOMPARE(qgetenv("FM_THEME_FILE"), QByteArray("/tmp/paleta-herdada.json"));
+
+    // Caminho real do lançador de Nova janela: mesmo ambiente do helper.
+    QProcess child;
+    child.setProcessEnvironment(MainWindow::newWindowEnvironment());
+    child.start(QStringLiteral("sh"), {QStringLiteral("-c"),
+                                       QStringLiteral("printf '%s' \"${FM_THEME_FILE:-}\"")});
+    QVERIFY(child.waitForFinished(5000));
+    QCOMPARE(QString::fromUtf8(child.readAllStandardOutput()), QString());
+}
+
+void MainWindowTest::themeShellActionAvailableWithoutSavedFile()
+{
+    TempConfig config;
+    MainWindow w(QDir::homePath());
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    QVERIFY(menu);
+    QAction *shell = menuAction(menu, QStringLiteral("Seguir tema da shell"));
+    QVERIFY(shell);
+    QVERIFY2(shell->isEnabled(),
+             "Seguir tema da shell abre o seletor e não pode ficar desabilitado sem arquivo salvo");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("paleta.json"));
+    { QFile f(file); QVERIFY(f.open(QIODevice::WriteOnly));
+      f.write("{\"surface\":\"#112233\",\"primary\":\"#445566\"}"); }
+    QString chosen = file;
+    MainWindow::setShellFileDialogHookForTests([&chosen] { return chosen; });
+    const auto reset = qScopeGuard([] { MainWindow::setShellFileDialogHookForTests({}); });
+    shell->trigger();
+    QApplication::processEvents();
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#112233")));
+}
+
+void MainWindowTest::cliThemeFileDoesNotOverwriteSavedMode()
+{
+    // --theme-file força Shell nesta execução, mas o modo salvo (System) não
+    // pode ser sobrescrito pela aplicação inicial.
+    TempConfig config;
+    {
+        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+        s.setValue(QStringLiteral("theme/mode"), QStringLiteral("system"));
+    }
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("paleta.json"));
+    { QFile f(file); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("{}"); }
+
+    ThemeManager manager;
+    MainWindow w(QDir::homePath());
+    w.setThemeFile(file);
+    w.setThemeManager(&manager);
+    QCOMPARE(manager.mode(), ThemeManager::Mode::Shell);
+    QCOMPARE(QSettings(QStringLiteral("fm"), QStringLiteral("fm"))
+                 .value(QStringLiteral("theme/mode")).toString(),
+             QStringLiteral("system"));
+
+    QSignalSpy spy(&w, &MainWindow::newWindowRequested);
+    findAction(&w, QStringLiteral("Nova janela"))->trigger();
+    QCOMPARE(spy.count(), 1);
+    QVERIFY(spy.at(0).at(0).toStringList().contains(QStringLiteral("--theme-file")));
+
+    // Mexer em preferências de interface na sessão forçada também não pode
+    // gravar Shell por cima do modo salvo.
+    findAction(&w, QStringLiteral("Compacta"))->trigger();
+    QApplication::processEvents();
+    QCOMPARE(QSettings(QStringLiteral("fm"), QStringLiteral("fm"))
+                 .value(QStringLiteral("theme/mode")).toString(),
+             QStringLiteral("system"));
+    QCOMPARE(manager.mode(), ThemeManager::Mode::Shell);
+}
+
+void MainWindowTest::interfacePresetKeepsThemeMode()
+{
+    // Trocar o preset de interface não pode zerar a escolha de tema.
+    TempConfig config;
+    MainWindow w(QDir::homePath());
+    w.show();
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    menuAction(menu, QStringLiteral("Nord"))->trigger();
+    QApplication::processEvents();
+    QCOMPARE(QSettings(QStringLiteral("fm"), QStringLiteral("fm"))
+                 .value(QStringLiteral("theme/mode")).toString(),
+             QStringLiteral("prisma"));
+
+    findAction(&w, QStringLiteral("Compacta"))->trigger();
+    QApplication::processEvents();
+    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+    QCOMPARE(s.value(QStringLiteral("theme/mode")).toString(), QStringLiteral("prisma"));
+    QCOMPARE(s.value(QStringLiteral("theme/prismaPalette")).toString(), QStringLiteral("nord"));
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#2e3440")));
+}
+
+void MainWindowTest::recentesSelectionAndScrollSurviveThemeModeSwitch()
+{
+    QTemporaryDir dir;
+    TempConfig config;
+    for (int i = 0; i < 50; ++i) {
+        QFile f(dir.filePath(QStringLiteral("a%1.txt").arg(i)));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("x");
+    }
+    MainWindow w(dir.path());
+    w.show();
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    auto *model = w.recentesModel();
+    for (int i = 0; i < 50; ++i)
+        model->add(dir.filePath(QStringLiteral("a%1.txt").arg(i)));
+    QVERIFY(tab->goTo(FileTab::RecentesRoute));
+    auto *list = tab->findChild<QListWidget *>(QStringLiteral("recentesList"));
+    QVERIFY(list->count() > 10);
+
+    list->setCurrentRow(1);
+    const QString selectedBefore = list->currentItem()->data(Qt::UserRole).toString();
+    list->verticalScrollBar()->setValue(list->verticalScrollBar()->maximum() / 2);
+    const int scrollBefore = list->verticalScrollBar()->value();
+    QVERIFY(scrollBefore > 0);
+
+    auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
+    menuAction(menu, QStringLiteral("Nord"))->trigger();
+    QApplication::processEvents();
+    QCOMPARE(list->currentItem()->data(Qt::UserRole).toString(), selectedBefore);
+    QCOMPARE(list->verticalScrollBar()->value(), scrollBefore);
+
+    menuAction(menu, QStringLiteral("Seguir o sistema"))->trigger();
+    QApplication::processEvents();
+    QCOMPARE(list->currentItem()->data(Qt::UserRole).toString(), selectedBefore);
+    QCOMPARE(list->verticalScrollBar()->value(), scrollBefore);
 }
 
 void MainWindowTest::recentesExecutableChooserLaunchAndCancel()

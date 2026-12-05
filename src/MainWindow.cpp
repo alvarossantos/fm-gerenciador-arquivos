@@ -1,5 +1,10 @@
 #include "MainWindow.h"
+
+#include "PrismaIcons.h"
+#include "PrismaMenu.h"
 #include "FileTab.h"
+#include "OperationsPanel.h"
+#include "ThemeManager.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -13,16 +18,20 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QEvent>
+#include <QFileDialog>
 #include <QFontMetrics>
 #include <QFormLayout>
 #include <QHash>
 #include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QInputDialog>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPaintEvent>
 #include <QPoint>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QResizeEvent>
 #include <QSettings>
 #include <QShortcut>
@@ -77,24 +86,41 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_tabs->setTabsClosable(true);
     m_tabs->setMovable(true);
     setCentralWidget(m_tabs);
-    auto *operationsDock = qobject_cast<QDockWidget *>(m_operations.panelWidget());
-    addDockWidget(Qt::BottomDockWidgetArea, operationsDock);
-    if (operationsDock)
-        operationsDock->hide(); // aparece somente quando o primeiro lote for aceito
+    auto *operationsPanel = m_operations.panelWidget();
+    operationsPanel->setParent(this);
+    operationsPanel->hide();
+    connect(static_cast<OperationsPanel *>(operationsPanel), &OperationsPanel::contentHeightChanged,
+            this, [this, operationsPanel] {
+                if (operationsPanel->isVisible())
+                    positionOperationsPanel();
+            });
 
     auto *tb = addToolBar(tr("Navegação"));
     m_toolbar = tb;
+    tb->setObjectName(QStringLiteral("navigationToolbar"));
+    tb->setStyleSheet(QStringLiteral(
+        "QToolBar#navigationToolbar { border: none; spacing: 4px; padding: 6px 4px;"
+        " background: palette(window); }"
+        "QLineEdit#folderSearch { border: 1px solid transparent; border-radius: 14px;"
+        " padding: 5px 10px; background: palette(alternate-base); }"
+        "QLineEdit#folderSearch:focus { border-color: palette(highlight); }"
+        "QToolButton#createButton { border-radius: 14px; padding: 5px 10px;"
+        " background: palette(highlight); color: palette(highlighted-text); }"
+        "QToolButton#createButton:disabled { background: palette(button); color: palette(text); }"
+        "QWidget#breadcrumbBar, QWidget#viewButtons { border-radius: 14px;"
+        " background: palette(alternate-base); }"
+        "QWidget#viewButtons QToolButton { border: 1px solid transparent; border-radius: 11px;"
+        " padding: 4px; background: transparent; color: palette(button-text); }"
+        "QWidget#viewButtons QToolButton:hover { background: palette(button); }"
+        "QWidget#viewButtons QToolButton:checked { background: palette(highlight);"
+        " color: palette(highlighted-text); }"
+        "QWidget#viewButtons QToolButton:focus { border-color: palette(highlight); }"));
     tb->setMovable(false);
     tb->setToolButtonStyle(Qt::ToolButtonIconOnly);
-
-    auto icon = [this](const char *name, QStyle::StandardPixmap fb) {
-        return QIcon::fromTheme(QLatin1String(name), style()->standardIcon(fb));
-    };
 
     m_filesMenuButton = new QToolButton(tb);
     m_filesMenuButton->setObjectName(QStringLiteral("filesMenuButton"));
     m_filesMenuButton->setText(tr("Arquivos"));
-    m_filesMenuButton->setIcon(icon("document-open", QStyle::SP_FileIcon));
     m_filesMenuButton->setToolTip(tr("Arquivos"));
     m_filesMenuButton->setAccessibleName(tr("Arquivos"));
     m_filesMenuButton->setPopupMode(QToolButton::InstantPopup);
@@ -104,9 +130,9 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_filesMenuButton->installEventFilter(this);
     tb->addWidget(m_filesMenuButton);
 
-    m_back = tb->addAction(icon("go-previous", QStyle::SP_ArrowBack), tr("Voltar"));
-    m_forward = tb->addAction(icon("go-next", QStyle::SP_ArrowForward), tr("Avançar"));
-    m_up = tb->addAction(icon("go-up", QStyle::SP_ArrowUp), tr("Subir"));
+    m_back = tb->addAction(tr("Voltar"));
+    m_forward = tb->addAction(tr("Avançar"));
+    m_up = tb->addAction(tr("Subir"));
     m_up->setObjectName(QStringLiteral("upAction"));
     // A toolbar não dá foco por padrão aos botões de ação; sem isso Voltar,
     // Avançar e Subir ficam fora da navegação por Tab.
@@ -125,6 +151,8 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_pathContainer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
     m_pathBar = new QWidget(m_pathContainer);
+    m_pathBar->setObjectName(QStringLiteral("breadcrumbBar"));
+    m_pathBar->setAttribute(Qt::WA_StyledBackground);
     m_pathLayout = new QHBoxLayout(m_pathBar);
     m_pathLayout->setContentsMargins(4, 0, 4, 0);
     m_pathLayout->setSpacing(2);
@@ -146,11 +174,47 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_pathEdit->hide();
     pathContainerLayout->addWidget(m_pathEdit);
     tb->addWidget(m_pathContainer);
+    m_pathBar->installEventFilter(this);
+
+    m_searchEdit = new QLineEdit(tb);
+    m_searchEdit->setObjectName(QStringLiteral("folderSearch"));
+    m_searchEdit->setAccessibleName(tr("Buscar na pasta atual"));
+    m_searchEdit->setPlaceholderText(tr("Buscar"));
+    m_searchEdit->setClearButtonEnabled(true);
+    m_searchEdit->setFixedWidth(180);
+    m_searchEdit->addAction(QIcon::fromTheme(QStringLiteral("system-search"),
+                                           style()->standardIcon(QStyle::SP_FileDialogContentsView)),
+                           QLineEdit::LeadingPosition);
+    m_searchWidgetAction = tb->addWidget(m_searchEdit);
+    connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (auto *tab = currentTab())
+            tab->setFolderFilter(text);
+    });
+
+    m_searchAct = new QAction(tr("Buscar na pasta…"), this);
+    m_searchAct->setShortcut(QKeySequence::Find);
+    addAction(m_searchAct);
+    connect(m_searchAct, &QAction::triggered, this, [this] {
+        auto *tab = currentTab();
+        if (!tab || tab->isVirtualRoute())
+            return;
+        if (m_searchEdit->isVisible()) {
+            m_searchEdit->setFocus();
+            m_searchEdit->selectAll();
+            return;
+        }
+        bool ok = false;
+        const QString query = QInputDialog::getText(this, tr("Buscar na pasta"),
+            tr("Nome do arquivo ou pasta:"), QLineEdit::Normal, tab->folderFilter(), &ok);
+        if (ok && currentTab() == tab) {
+            tab->setFolderFilter(query);
+            syncToolbar();
+        }
+    });
 
     m_viewMenuButton = new QToolButton(tb);
     m_viewMenuButton->setObjectName(QStringLiteral("viewMenuButton"));
     m_viewMenuButton->setText(tr("Visualização"));
-    m_viewMenuButton->setIcon(icon("view-list-details", QStyle::SP_FileDialogListView));
     m_viewMenuButton->setToolTip(tr("Visualização"));
     m_viewMenuButton->setAccessibleName(tr("Visualização"));
     m_viewMenuButton->setPopupMode(QToolButton::InstantPopup);
@@ -158,12 +222,13 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_viewMenu->setObjectName(QStringLiteral("viewMenu"));
     m_viewMenuButton->setMenu(m_viewMenu);
     m_viewMenuButton->installEventFilter(this);
-    tb->addWidget(m_viewMenuButton);
 
-    m_listAct = tb->addAction(QIcon::fromTheme("view-list-details"), tr("Lista detalhada"));
+    m_listAct = new QAction(PrismaIcons::icon(QStringLiteral("list")),
+                            tr("Lista detalhada"), this);
     m_listAct->setObjectName(QStringLiteral("listViewAction"));
     m_listAct->setCheckable(true);
-    m_iconsAct = tb->addAction(QIcon::fromTheme("view-list-icons"), tr("Grade de ícones"));
+    m_iconsAct = new QAction(PrismaIcons::icon(QStringLiteral("grid")),
+                             tr("Grade de ícones"), this);
     m_iconsAct->setObjectName(QStringLiteral("gridViewAction"));
     m_iconsAct->setCheckable(true);
     m_iconsAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_1));
@@ -172,17 +237,48 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_viewModeGroup->addAction(m_listAct);
     m_viewModeGroup->addAction(m_iconsAct);
     m_listAct->setChecked(true);
+    auto *viewButtons = new QWidget(tb);
+    viewButtons->setObjectName(QStringLiteral("viewButtons"));
+    viewButtons->setAttribute(Qt::WA_StyledBackground);
+    auto *viewLayout = new QHBoxLayout(viewButtons);
+    viewLayout->setContentsMargins(2, 2, 2, 2);
+    viewLayout->setSpacing(2);
+    for (QAction *action : {m_listAct, m_iconsAct}) {
+        auto *button = new QToolButton(viewButtons);
+        button->setDefaultAction(action);
+        button->setAccessibleName(action->text());
+        button->setFocusPolicy(Qt::TabFocus);
+        viewLayout->addWidget(button);
+    }
+    m_viewButtonsAction = tb->addWidget(viewButtons);
+    tb->addWidget(m_viewMenuButton);
+    auto *createButton = new QToolButton(tb);
+    createButton->setObjectName(QStringLiteral("createButton"));
+    createButton->setText(tr("+ Novo"));
+    createButton->setAccessibleName(tr("Novo"));
+    createButton->setPopupMode(QToolButton::InstantPopup);
+    m_createMenu = new QMenu(createButton);
+    createButton->setMenu(m_createMenu);
+    connect(m_createMenu, &QMenu::aboutToShow, this, [this] {
+        m_createMenu->clear();
+        if (auto *tab = currentTab(); tab && !tab->isVirtualRoute())
+            tab->populateNewMenu(m_createMenu);
+    });
+    m_createWidgetAction = tb->addWidget(createButton);
     m_previewAct = tb->addAction(QIcon::fromTheme("view-preview"), tr("Painel de pré-visualização (F11)"));
     m_previewAct->setCheckable(true);
     m_previewAct->setShortcut(QKeySequence(Qt::Key_F11));
-    m_hiddenAct = tb->addAction(QIcon::fromTheme("view-visible"), tr("Mostrar arquivos ocultos (Ctrl+H)"));
+    m_hiddenAct = tb->addAction(tr("Mostrar arquivos ocultos (Ctrl+H)"));
     m_hiddenAct->setCheckable(true);
     m_hiddenAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_H));
-    m_zoomInAct = tb->addAction(QIcon::fromTheme("zoom-in"), tr("Aumentar zoom"));
-    m_zoomInAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Plus));
-    m_zoomOutAct = tb->addAction(QIcon::fromTheme("zoom-out"), tr("Diminuir zoom"));
+    m_zoomInAct = tb->addAction(tr("Aumentar zoom"));
+    // Ctrl+= cobre layouts em que o "+" exige Shift (ABNT2 e afins): a tecla
+    // "=" sem Shift chega como Key_Equal e não casa com Ctrl++.
+    m_zoomInAct->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Plus),
+                               QKeySequence(Qt::CTRL | Qt::Key_Equal)});
+    m_zoomOutAct = tb->addAction(tr("Diminuir zoom"));
     m_zoomOutAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Minus));
-    m_zoomResetAct = tb->addAction(QIcon::fromTheme("zoom-original"), tr("Zoom original"));
+    m_zoomResetAct = tb->addAction(tr("Zoom original"));
     m_zoomResetAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_0));
     m_gridSizeAct = new QAction(tr("Mostrar tamanho na grade"), this);
     m_gridSizeAct->setObjectName(QStringLiteral("gridSizeAction"));
@@ -197,28 +293,32 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     connect(m_operationsAct, &QAction::toggled, this, [this](bool visible) {
         if (auto *panel = qobject_cast<QDockWidget *>(m_operations.panelWidget()))
             panel->setVisible(visible);
+        if (visible)
+            positionOperationsPanel();
     });
     if (auto *panel = qobject_cast<QDockWidget *>(m_operations.panelWidget())) {
         // Fechar o dock pelo botão próprio também desmarca a ação; setChecked
         // com o mesmo valor não reemite toggled, então não há loop.
         connect(panel, &QDockWidget::visibilityChanged, m_operationsAct, &QAction::setChecked);
     }
-    m_newTabAct = tb->addAction(QIcon::fromTheme("tab-new"), tr("Nova aba (Ctrl+T)"));
+    m_newTabAct = tb->addAction(tr("Nova aba (Ctrl+T)"));
     m_newTabAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
 
-    auto *newWindowAct = new QAction(icon("window-new", QStyle::SP_FileDialogNewFolder),
-                                     tr("Nova janela"), this);
-    newWindowAct->setObjectName(QStringLiteral("newWindowAction"));
-    newWindowAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_N));
-    connect(newWindowAct, &QAction::triggered, this, [this] {
+    m_newWindowAct = new QAction(tr("Nova janela"), this);
+    m_newWindowAct->setObjectName(QStringLiteral("newWindowAction"));
+    m_newWindowAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_N));
+    connect(m_newWindowAct, &QAction::triggered, this, [this] {
         const FileTab *tab = currentTab();
         const QString path = tab ? tab->currentDirectory() : QDir::homePath();
         QStringList args{path};
-        if (!m_themeFile.isEmpty())
+        // Só repassar a fonte shell quando o modo Shell estiver ativo; trocar
+        // para System/Prisma não pode reativar a fonte anterior na nova janela.
+        if (m_themeMode == ThemeModePref::Shell && !m_themeFile.isEmpty())
             args << QStringLiteral("--theme-file") << m_themeFile;
         emit newWindowRequested(args);
     });
-    m_filesMenu->addAction(newWindowAct);
+    refreshToolbarIcons();
+    m_filesMenu->addAction(m_newWindowAct);
     m_filesMenu->addAction(m_newTabAct);
     m_filesMenu->addSeparator();
 
@@ -246,6 +346,53 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_restoreDefaultsAct = interfaceMenu->addAction(tr("Restaurar padrões"));
     QAction *customizeAct = interfaceMenu->addAction(tr("Personalizar…"));
     connect(customizeAct, &QAction::triggered, this, &MainWindow::openCustomizeDialog);
+
+    // ----- Aparência → Tema -----
+    auto *appearanceMenu = m_filesMenu->addMenu(tr("Aparência"));
+    appearanceMenu->setObjectName(QStringLiteral("appearanceMenu"));
+    m_themeMenu = appearanceMenu->addMenu(tr("Tema"));
+    m_themeMenu->setObjectName(QStringLiteral("themeMenu"));
+
+    m_themeSystemAct = m_themeMenu->addAction(tr("Seguir o sistema"));
+    m_themeSystemAct->setCheckable(true);
+    connect(m_themeSystemAct, &QAction::triggered, this, [this] {
+        applyThemeMode(ThemeModePref::System, QString(), QString());
+    });
+
+    m_themeShellAct = m_themeMenu->addAction(tr("Seguir tema da shell"));
+    m_themeShellAct->setCheckable(true);
+    connect(m_themeShellAct, &QAction::triggered, this, [this] {
+        const QString chosen = shellFileDialogHook()
+            ? shellFileDialogHook()()
+            : QFileDialog::getOpenFileName(this, tr("Seguir tema da shell"),
+                                           m_themeFile, tr("Paleta JSON (*.json)"));
+        if (chosen.isEmpty())
+            return;
+        m_themeFile = chosen;
+        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+        s.setValue(QStringLiteral("theme/file"), chosen);
+        applyThemeMode(ThemeModePref::Shell, QString(), QString());
+    });
+
+    m_themeMenu->addSeparator();
+    for (const PrismaPaletteInfo &info : ThemeManager::prismaCatalog()) {
+        QAction *a = m_themeMenu->addAction(info.name);
+        a->setCheckable(true);
+        a->setObjectName(QStringLiteral("themePrisma%1Act").arg(info.id));
+        connect(a, &QAction::triggered, this, [this, info] {
+            applyThemeMode(ThemeModePref::Prisma, info.id, QString());
+        });
+    }
+    m_themeImportAct = m_themeMenu->addAction(tr("Importar JSON…"));
+    connect(m_themeImportAct, &QAction::triggered, this, [this] {
+        const QString chosen = prismaImportHook()
+            ? prismaImportHook()()
+            : QFileDialog::getOpenFileName(this, tr("Importar paleta JSON"),
+                                           QString(), tr("Paleta JSON (*.json)"));
+        if (chosen.isEmpty())
+            return;
+        applyThemeMode(ThemeModePref::Prisma, QString(), chosen);
+    });
 
     m_filesMenu->addSeparator();
 
@@ -287,6 +434,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_viewMenu->addAction(m_previewAct);
     m_viewMenu->addSeparator();
     m_viewMenu->addAction(m_operationsAct);
+    m_viewMenu->addAction(m_searchAct);
     m_viewMenu->addSeparator();
     m_viewMenu->addAction(m_zoomOutAct);
     m_viewMenu->addAction(m_zoomInAct);
@@ -295,8 +443,13 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_viewMenu->addAction(m_gridSizeAct);
     m_viewMenu->addAction(m_gridDateAct);
 
+    PrismaMenu::apply(m_filesMenu);
+    PrismaMenu::apply(m_viewMenu);
+    if (m_overflow && m_overflow->menu())
+        PrismaMenu::apply(m_overflow->menu());
+
     for (QAction *a : {m_back, m_forward, m_up, m_listAct, m_iconsAct, m_previewAct, m_hiddenAct,
-                       m_zoomInAct, m_zoomOutAct, m_zoomResetAct, m_newTabAct, newWindowAct})
+                       m_zoomInAct, m_zoomOutAct, m_zoomResetAct, m_newTabAct, m_newWindowAct})
         addAction(a); // garante que os atalhos funcionem em toda a janela
 
     auto *focusPath = new QAction(this);
@@ -393,7 +546,14 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
         addTab(t ? t->currentDirectory() : QDir::homePath());
     });
 
-    auto choosePreset = [this](UiPreset preset) { applyUiPreferences(defaultUiPreferences(preset)); };
+    auto choosePreset = [this](UiPreset preset) {
+        UiPreferences prefs = defaultUiPreferences(preset);
+        // O preset só mexe na interface; as escolhas de tema são preservadas.
+        prefs.themeMode = m_ui.themeMode;
+        prefs.prismaPalette = m_ui.prismaPalette;
+        prefs.prismaImportFile = m_ui.prismaImportFile;
+        applyUiPreferences(prefs);
+    };
     connect(m_presetCompactAct, &QAction::triggered, this,
             [choosePreset] { choosePreset(UiPreset::Compact); });
     connect(m_presetBalancedAct, &QAction::triggered, this,
@@ -406,8 +566,11 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     });
 
     m_ui = loadUiPreferences(s);
+    m_themeMode = m_ui.themeMode;
     addTab(startPath);
     applyUiPreferences(m_ui);
+    // O tema inicial é aplicado por setThemeManager() (após o main resolver o
+    // modo e o caminho); chamar aqui limparia um tema já aplicado externamente.
     statusBar()->showMessage(QString());
 }
 
@@ -424,6 +587,13 @@ FileTab *MainWindow::addTab(const QString &path)
     tab->setRecentesManager(&m_recentes);
     tab->setTrashService(&m_trashService);
     tab->setOperationsEnabled(true);
+    auto *operationsPanel = static_cast<OperationsPanel *>(m_operations.panelWidget());
+    connect(tab, &FileTab::archiveStarted, this,
+            [this, operationsPanel](QProcess *process, const QString &caption, std::function<void()> cancel) {
+                operationsPanel->addArchive(process, caption, std::move(cancel));
+                m_operationsAct->setChecked(true);
+            });
+    connect(tab, &FileTab::archiveFinished, operationsPanel, &OperationsPanel::finishArchive);
     connect(tab, &FileTab::operationRequested, this,
             [this](const FileOps::Request &request) {
                 const quint64 id = m_operations.start(request);
@@ -502,12 +672,54 @@ void MainWindow::syncToolbar()
     m_back->setEnabled(t->canGoBack());
     m_forward->setEnabled(t->canGoForward());
     m_up->setEnabled(!t->isVirtualRoute());
+    m_searchAct->setEnabled(!t->isVirtualRoute());
+    m_createWidgetAction->setEnabled(!t->isVirtualRoute());
+    {
+        const QSignalBlocker blocker(m_searchEdit);
+        m_searchEdit->setText(t->folderFilter());
+        m_searchEdit->setPlaceholderText(tr("Buscar em %1").arg(QDir(t->currentDirectory()).dirName()));
+    }
+    m_searchWidgetAction->setVisible(width() >= 960 && !t->isVirtualRoute());
     m_pathEdit->setText(t->currentPath());
     setWindowTitle(QStringLiteral("%1 — Prisma")
                        .arg(t->isHome() ? tr("Início")
                             : t->isRecentes() ? tr("Recentes")
                                               : t->isTrash() ? tr("Lixeira")
                                                            : t->currentPath()));
+}
+
+void MainWindow::onThemeApplied()
+{
+    PrismaIcons::clearCache();
+    refreshToolbarIcons();
+}
+
+void MainWindow::refreshToolbarIcons()
+{
+    m_filesMenuButton->setIcon(PrismaIcons::icon(QStringLiteral("files")));
+    m_viewMenuButton->setIcon(PrismaIcons::icon(QStringLiteral("view")));
+
+    const struct {
+        QAction **action;
+        const char *name;
+    } icons[] = {
+        {&m_back, "back"},
+        {&m_forward, "forward"},
+        {&m_up, "up"},
+        {&m_listAct, "list"},
+        {&m_iconsAct, "grid"},
+        {&m_previewAct, "preview"},
+        {&m_hiddenAct, "hidden"},
+        {&m_zoomInAct, "zoom-in"},
+        {&m_zoomOutAct, "zoom-out"},
+        {&m_zoomResetAct, "zoom-reset"},
+        {&m_newTabAct, "new-tab"},
+        {&m_newWindowAct, "new-window"},
+    };
+    for (const auto &spec : icons) {
+        if (*spec.action)
+            (*spec.action)->setIcon(PrismaIcons::icon(QLatin1String(spec.name)));
+    }
 }
 
 void MainWindow::syncToolbarActions()
@@ -521,15 +733,16 @@ void MainWindow::syncToolbarActions()
     m_viewMenuButton->setToolButtonStyle(menuStyle);
 
     const bool compact = m_ui.preset == UiPreset::Compact || narrow;
-    const bool showView = !compact;
-    const bool showNew = m_ui.preset != UiPreset::Compact && !narrow;
+    m_viewButtonsAction->setVisible(!compact);
+    m_searchWidgetAction->setVisible(width() >= 960 && m_searchAct->isEnabled());
+    m_createWidgetAction->setVisible(!compact);
     const bool showExtras = m_ui.preset == UiPreset::Advanced && !narrow;
 
     struct Rule { QAction *action; bool visible; };
     const Rule rules[] = {
-        {m_listAct, showView}, {m_iconsAct, showView}, {m_previewAct, showExtras}, {m_hiddenAct, showExtras},
+        {m_previewAct, showExtras}, {m_hiddenAct, showExtras},
         {m_zoomInAct, showExtras}, {m_zoomOutAct, showExtras}, {m_zoomResetAct, showExtras},
-        {m_newTabAct, showNew},
+        {m_newTabAct, false},
     };
     for (const Rule &rule : rules) {
         if (!rule.action)
@@ -598,9 +811,107 @@ void MainWindow::applyUiPreferences(const UiPreferences &prefs)
     saveUiPreferences(s, prefs);
 }
 
+void MainWindow::setThemeFile(const QString &path)
+{
+    m_themeFile = path;
+    // Configurar a fonte shell também seleciona o modo Shell (espelha o
+    // ThemeManager); quem chama está pedindo essa fonte. Na aplicação inicial
+    // (main.cpp) isto não grava em QSettings — ver setThemeManager.
+    if (!path.isEmpty()) {
+        m_themeMode = ThemeModePref::Shell;
+        if (m_themeManager)
+            m_themeManager->setShellFile(path);
+    }
+}
+
+void MainWindow::setThemeManager(ThemeManager *manager)
+{
+    m_themeManager = manager;
+    if (m_themeManager)
+        applyThemeMode(m_themeMode, m_ui.prismaPalette, m_ui.prismaImportFile,
+                       /*persist=*/false);
+}
+
+QProcessEnvironment MainWindow::newWindowEnvironment()
+{
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    // O filho recebe a fonte por --theme-file quando Shell. Remover só aqui
+    // mantém o ambiente do processo atual (e invocações diretas de fm) intacto.
+    env.remove(QStringLiteral("FM_THEME_FILE"));
+    return env;
+}
+
 UiPreferences MainWindow::uiPreferences() const
 {
     return m_ui;
+}
+
+std::function<QString()> &MainWindow::shellFileDialogHook()
+{
+    static std::function<QString()> hook;
+    return hook;
+}
+
+std::function<QString()> &MainWindow::prismaImportHook()
+{
+    static std::function<QString()> hook;
+    return hook;
+}
+
+void MainWindow::applyThemeMode(ThemeModePref mode, const QString &prismaId,
+                                const QString &prismaImportFile, bool persist)
+{
+    // Sem manager injetado (main.cpp), o menu precisa funcionar de todo modo.
+    if (!m_themeManager)
+        m_themeManager = new ThemeManager(this);
+    // UniqueConnection exige ponteiro para membro, não lambda.
+    connect(m_themeManager, &ThemeManager::themeApplied, this, &MainWindow::onThemeApplied,
+            Qt::UniqueConnection);
+
+    m_themeMode = mode;
+    // A aplicação inicial (setThemeManager) não grava: CLI/env valem nesta
+    // execução sem sobrescrever o modo salvo.
+    if (persist) {
+        m_ui.themeMode = mode;
+        m_ui.prismaPalette = prismaId;
+        m_ui.prismaImportFile = prismaImportFile;
+        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+        saveUiPreferences(s, m_ui);
+    }
+
+    const QSignalBlocker blockSystem(m_themeSystemAct);
+    const QSignalBlocker blockShell(m_themeShellAct);
+    m_themeSystemAct->setChecked(mode == ThemeModePref::System);
+    m_themeShellAct->setChecked(mode == ThemeModePref::Shell);
+    for (QAction *a : m_themeMenu->actions()) {
+        if (!a->objectName().startsWith(QStringLiteral("themePrisma")))
+            continue;
+        const QSignalBlocker block(a);
+        a->setChecked(mode == ThemeModePref::Prisma
+                      && a->objectName() == QStringLiteral("themePrisma%1Act").arg(prismaId));
+    }
+
+    switch (mode) {
+    case ThemeModePref::System:
+        m_themeManager->setMode(ThemeManager::Mode::System);
+        break;
+    case ThemeModePref::Shell:
+        if (!m_themeFile.isEmpty())
+            m_themeManager->setShellFile(m_themeFile);
+        break;
+    case ThemeModePref::Prisma:
+        if (!prismaImportFile.isEmpty()) {
+            m_themeManager->setPrismaPalette(prismaImportFile);
+        } else {
+            for (const PrismaPaletteInfo &info : ThemeManager::prismaCatalog()) {
+                if (info.id == prismaId) {
+                    m_themeManager->setPrismaPalette(info.path);
+                    break;
+                }
+            }
+        }
+        break;
+    }
 }
 
 void MainWindow::rebuildTabsMenu()
@@ -633,8 +944,12 @@ void MainWindow::openShortcutsDialog()
         if (action->text().isEmpty())
             continue;
         QString line = action->text();
-        if (!action->shortcut().isEmpty())
-            line += QStringLiteral("\t") + action->shortcut().toString(QKeySequence::NativeText);
+        QStringList shortcuts;
+        for (const QKeySequence &sequence : action->shortcuts())
+            if (!sequence.isEmpty())
+                shortcuts << sequence.toString(QKeySequence::NativeText);
+        if (!shortcuts.isEmpty())
+            line += QStringLiteral("\t") + shortcuts.join(QStringLiteral(", "));
         lines << line;
     }
     QMessageBox::information(this, tr("Atalhos de teclado"), lines.join(QLatin1Char('\n')));
@@ -775,6 +1090,7 @@ void MainWindow::rebuildBreadcrumb()
         connect(b, &QToolButton::clicked, this,
                 [this, b] { navigateBreadcrumb(b->property("path").toString()); });
         m_pathLayout->addWidget(b);
+        m_pathLayout->addStretch();
         return;
     }
 
@@ -789,6 +1105,7 @@ void MainWindow::rebuildBreadcrumb()
         connect(b, &QToolButton::clicked, this,
                 [this, b] { navigateBreadcrumb(b->property("path").toString()); });
         m_pathLayout->addWidget(b);
+        m_pathLayout->addStretch();
         return;
     }
 
@@ -807,7 +1124,8 @@ void MainWindow::rebuildBreadcrumb()
         b->setObjectName(QStringLiteral("breadcrumbButton"));
         b->setProperty("path", s.path);
         b->setToolTip(s.path);
-        b->setText(elideMiddle(s.label, 90));
+        const QString segment = elideMiddle(s.label, 90);
+        b->setText(s.path == segments.constLast().path ? segment : segment + QStringLiteral("  ›"));
         b->setAutoRaise(true);
         b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         connect(b, &QToolButton::clicked, this,
@@ -885,6 +1203,8 @@ void MainWindow::rebuildBreadcrumb()
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_pathBar && event->type() == QEvent::Resize)
+        QTimer::singleShot(0, this, &MainWindow::rebuildBreadcrumb);
     if ((event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)
         && (watched == m_filesMenuButton || watched == m_viewMenuButton)) {
         auto *key = static_cast<QKeyEvent *>(event);
@@ -900,9 +1220,21 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     return QMainWindow::eventFilter(watched, event);
 }
 
+void MainWindow::positionOperationsPanel()
+{
+    auto *panel = static_cast<OperationsPanel *>(m_operations.panelWidget());
+    const QRect area = centralWidget()->geometry().adjusted(8, 8, -8, -8);
+    const int w = qMin(420, area.width());
+    const int h = qMin(qMin(panel->preferredHeight(w), 360), area.height());
+    panel->setGeometry(area.right() - w + 1, area.bottom() - h + 1, w, h);
+    panel->raise();
+}
+
 void MainWindow::resizeEvent(QResizeEvent *e)
 {
     QMainWindow::resizeEvent(e);
+    if (m_operations.panelWidget()->isVisible())
+        positionOperationsPanel();
     syncToolbarActions();
     rebuildBreadcrumb();
 }
