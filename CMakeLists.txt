@@ -103,6 +103,12 @@ if(BUILD_TESTING)
   add_test(NAME prisma_style_test COMMAND prisma_style_test)
   set_tests_properties(prisma_style_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+  add_executable(toolbutton_state_test tests/toolbutton_state_test.cpp src/PrismaToolButton.cpp src/PrismaStyle.cpp src/PrismaMotion.cpp)
+  target_include_directories(toolbutton_state_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(toolbutton_state_test PRIVATE Qt6::Widgets Qt6::Test)
+  add_test(NAME toolbutton_state_test COMMAND toolbutton_state_test)
+  set_tests_properties(toolbutton_state_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
   add_executable(settings_migration_test tests/settings_migration_test.cpp src/SettingsMigration.cpp)
   target_include_directories(settings_migration_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(settings_migration_test PRIVATE Qt6::Core Qt6::Test)
