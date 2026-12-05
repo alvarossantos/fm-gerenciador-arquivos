@@ -133,6 +133,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_back = tb->addAction(tr("Voltar"));
     m_forward = tb->addAction(tr("Avançar"));
     m_up = tb->addAction(tr("Subir"));
+    m_up->setObjectName(QStringLiteral("upAction"));
     // A toolbar não dá foco por padrão aos botões de ação; sem isso Voltar,
     // Avançar e Subir ficam fora da navegação por Tab.
     for (QAction *a : {m_back, m_forward, m_up}) {
@@ -584,6 +585,7 @@ FileTab *MainWindow::addTab(const QString &path)
     tab->setFavorites(&m_favorites);
     tab->setRecentesModel(m_recentes.model());
     tab->setRecentesManager(&m_recentes);
+    tab->setTrashService(&m_trashService);
     tab->setOperationsEnabled(true);
     auto *operationsPanel = static_cast<OperationsPanel *>(m_operations.panelWidget());
     connect(tab, &FileTab::archiveStarted, this,
@@ -682,7 +684,8 @@ void MainWindow::syncToolbar()
     setWindowTitle(QStringLiteral("%1 — Prisma")
                        .arg(t->isHome() ? tr("Início")
                             : t->isRecentes() ? tr("Recentes")
-                                              : t->currentPath()));
+                                              : t->isTrash() ? tr("Lixeira")
+                                                           : t->currentPath()));
 }
 
 void MainWindow::onThemeApplied()
@@ -758,10 +761,12 @@ void MainWindow::syncSortActions()
     if (!tab)
         return;
 
+    const bool trashRoute = tab->isTrash();
     for (int i = 0; i < SortActionCount; ++i) {
         QAction *action = m_sortActions[i];
         if (!action)
             continue;
+        action->setEnabled(!trashRoute);
         const bool checked = kSortActions[i].column == tab->sortColumn()
                              && kSortActions[i].order == tab->sortOrder();
         if (action->isChecked() == checked)

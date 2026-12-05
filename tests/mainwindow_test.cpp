@@ -18,8 +18,11 @@
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
+#include "TrashService.h"
+#include "TrashModel.h"
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QImage>
 #include <QItemSelectionModel>
 #include <QKeyEvent>
 #include <QLabel>
@@ -31,6 +34,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPainter>
 #include <QPalette>
 #include <QPoint>
 #include <QPointer>
@@ -41,6 +45,7 @@
 #include <QScrollBar>
 #include <QStackedWidget>
 #include <QStatusBar>
+#include <QStyleOptionViewItem>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -467,6 +472,11 @@ QListWidgetItem *sectionItem(QListWidget *places, const QString &group)
     return nullptr;
 }
 
+QListWidgetItem *separatorItem(QListWidget *places)
+{
+    return sectionItem(places, QStringLiteral("separator"));
+}
+
 } // namespace
 
 class MainWindowTest : public QObject
@@ -537,6 +547,9 @@ private slots:
     void pasteDuringShutdownDoesNotReportStartedBatch();
     void favoritesAppearInAllTabsAndPresets();
     void compactShowsFavoritesSectionHideTab();
+    void sidebarSeparatorReplacesSectionHeaders();
+    void sidebarSeparatorOnlyWithVisibleFavorites();
+    void sidebarSeparatorFollowsPalette();
     void brokenFavoriteAfterExternalRemoval();
     void mainwindowOpensWithCorruptedFavorites();
     void fixFromContextMenuUpdatesBothTabs();
@@ -573,6 +586,10 @@ private slots:
     void recentesExecutableChooserLaunchAndCancel();
     void recentesCopyShortcutCopiesPath();
     void recentesTruncatedAtTwoEightyPixels();
+    void trashRouteShowsTitleAndDisablesUp();
+    void trashSupportsBothViews();
+    void trashPlaceInSidebar();
+    void trashLoadsWithoutManualServiceInjection();
 };
 
 void MainWindowTest::shortcutActionsHaveReadableLabels()
@@ -3357,9 +3374,13 @@ void MainWindowTest::compactShowsFavoritesSectionHideTab()
     QVERIFY(!section->isHidden());
     QVERIFY2(section->text().contains(QStringLiteral("Favoritos (1)")),
              qPrintable(section->text()));
-    QListWidgetItem *tabSection = sectionItem(places, QStringLiteral("tab"));
-    QVERIFY(tabSection);
-    QVERIFY(tabSection->isHidden());
+    QVERIFY2(!sectionItem(places, QStringLiteral("places")),
+             "cabeçalho Lugares não deve mais existir");
+    QVERIFY2(!sectionItem(places, QStringLiteral("tab")),
+             "cabeçalho Da aba não deve mais existir");
+    QListWidgetItem *separator = separatorItem(places);
+    QVERIFY(separator);
+    QVERIFY2(!separator->isHidden(), "divisória oculta com favorito visível");
 
     QListWidgetItem *item = favoriteItem(places, dirA);
     QVERIFY(item);
@@ -3368,9 +3389,142 @@ void MainWindowTest::compactShowsFavoritesSectionHideTab()
     QTest::mouseClick(places->viewport(), Qt::LeftButton, Qt::KeyboardModifiers(),
                       sectionRect.center());
     QVERIFY2(item->isHidden(), "clique no cabeçalho não recolheu os favoritos");
+    QVERIFY2(separator->isHidden(), "divisória sobrou com o bloco de favoritos recolhido");
     QTest::mouseClick(places->viewport(), Qt::LeftButton, Qt::KeyboardModifiers(),
                       sectionRect.center());
     QVERIFY2(!item->isHidden(), "clique no cabeçalho não expandiu os favoritos");
+    QVERIFY2(!separator->isHidden(), "divisória não voltou com os favoritos expandidos");
+}
+
+void MainWindowTest::sidebarSeparatorReplacesSectionHeaders()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString dirA = root.filePath(QStringLiteral("a"));
+    QVERIFY(QDir().mkpath(dirA));
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(dirA, QStringLiteral("A")));
+
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+
+    for (const QString &preset : { QStringLiteral("Compacta"), QStringLiteral("Equilibrada"),
+                                   QStringLiteral("Avançada") }) {
+        QVERIFY2(choosePreset(&w, preset), qPrintable(preset));
+        QApplication::processEvents();
+        QVERIFY2(!sectionItem(places, QStringLiteral("places")),
+                 qPrintable(preset + QStringLiteral(": cabeçalho Lugares presente")));
+        QVERIFY2(!sectionItem(places, QStringLiteral("tab")),
+                 qPrintable(preset + QStringLiteral(": cabeçalho Da aba presente")));
+
+        QListWidgetItem *separator = separatorItem(places);
+        QVERIFY(separator);
+        QVERIFY2(!separator->isHidden(),
+                 qPrintable(preset + QStringLiteral(": divisória oculta com favorito visível")));
+        QCOMPARE(separator->flags(), Qt::ItemFlags(Qt::NoItemFlags));
+
+        int lastPlace = -1;
+        int firstFavorite = places->count();
+        for (int i = 0; i < places->count(); ++i) {
+            QListWidgetItem *item = places->item(i);
+            if (item->data(FileTab::PlaceSectionRole).isValid())
+                continue;
+            if (item->data(FileTab::FavoriteIndexRole).isValid()) {
+                firstFavorite = qMin(firstFavorite, i);
+                continue;
+            }
+            const QString group = item->data(FileTab::PlaceGroupRole).toString();
+            if (group == QStringLiteral("places") || group == QStringLiteral("home"))
+                lastPlace = qMax(lastPlace, i);
+        }
+        const int separatorRow = places->row(separator);
+        QVERIFY2(separatorRow > lastPlace,
+                 qPrintable(preset + QStringLiteral(": divisória antes dos atalhos padrão")));
+        QVERIFY2(separatorRow < firstFavorite,
+                 qPrintable(preset + QStringLiteral(": divisória depois dos favoritos")));
+    }
+}
+
+void MainWindowTest::sidebarSeparatorOnlyWithVisibleFavorites()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+
+    MainWindow w(root.path());
+    w.show();
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QVERIFY(separatorItem(places));
+    QVERIFY2(separatorItem(places)->isHidden(), "divisória visível sem favoritos");
+
+    QVERIFY(choosePreset(&w, QStringLiteral("Compacta")));
+    QVERIFY(w.favorites()->add(root.path(), QStringLiteral("A")));
+    QApplication::processEvents();
+    QVERIFY(!separatorItem(places)->isHidden());
+
+    QListWidgetItem *header = sectionItem(places, QStringLiteral("favorites"));
+    QVERIFY(header);
+    places->scrollToItem(header);
+    QTest::mouseClick(places->viewport(), Qt::LeftButton, Qt::KeyboardModifiers(),
+                      places->visualItemRect(header).center());
+    QVERIFY2(separatorItem(places)->isHidden(),
+             "divisória sobrou com o bloco de favoritos recolhido");
+    QTest::mouseClick(places->viewport(), Qt::LeftButton, Qt::KeyboardModifiers(),
+                      places->visualItemRect(header).center());
+    QVERIFY2(!separatorItem(places)->isHidden(),
+             "divisória não voltou com o bloco de favoritos expandido");
+}
+
+void MainWindowTest::sidebarSeparatorFollowsPalette()
+{
+    TempConfig config;
+    clearFavorites();
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+
+    MainWindow w(root.path());
+    w.show();
+    QVERIFY(w.favorites()->add(root.path(), QStringLiteral("A")));
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QListWidgetItem *separator = separatorItem(places);
+    QVERIFY(separator);
+    const QModelIndex index = places->indexFromItem(separator);
+    QVERIFY(index.isValid());
+
+    const QRect rect(0, 0, 120, 12);
+    const auto sample = [&](const QColor &mid) {
+        QPalette palette = places->palette();
+        palette.setColor(QPalette::Mid, mid);
+        QImage image(rect.size(), QImage::Format_ARGB32);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        QStyleOptionViewItem option;
+        option.rect = rect;
+        option.palette = palette;
+        option.state = QStyle::State_Enabled;
+        option.font = places->font();
+        places->itemDelegate()->paint(&painter, option, index);
+        painter.end();
+        return image.pixelColor(rect.center().x(), rect.center().y());
+    };
+
+    const QColor lightMid(QStringLiteral("#c8c8c8"));
+    const QColor darkMid(QStringLiteral("#3c3c3c"));
+    QCOMPARE(sample(lightMid), lightMid);
+    QCOMPARE(sample(darkMid), darkMid);
 }
 
 void MainWindowTest::brokenFavoriteAfterExternalRemoval()
@@ -3663,9 +3817,9 @@ void MainWindowTest::nonFavoriteItemsRejectDragAndDrop()
     QVERIFY(places);
 
     const Qt::ItemFlags forbidden = Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled;
-    QListWidgetItem *section = sectionItem(places, QStringLiteral("places"));
-    QVERIFY(section);
-    QCOMPARE(section->flags() & forbidden, Qt::ItemFlags{});
+    QListWidgetItem *separator = separatorItem(places);
+    QVERIFY(separator);
+    QCOMPARE(separator->flags(), Qt::ItemFlags(Qt::NoItemFlags));
     for (int i = 0; i < places->count(); ++i) {
         QListWidgetItem *item = places->item(i);
         if (item->data(FileTab::FavoriteIndexRole).isValid())
@@ -4918,6 +5072,86 @@ void MainWindowTest::recentesTruncatedAtTwoEightyPixels()
     QVERIFY(clear);
     QVERIFY(clear->isVisible());
     QVERIFY(clear->isEnabled());
+}
+
+void MainWindowTest::trashRouteShowsTitleAndDisablesUp()
+{
+    MainWindow w(QDir::homePath());
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    tab->setTrashService(new TrashService);
+
+    QVERIFY(tab->goTo(FileTab::TrashRoute));
+    QCOMPARE(w.windowTitle(), QStringLiteral("Lixeira — Prisma"));
+
+    // Subir está desabilitado em rotas virtuais
+    QVERIFY(!w.findChild<QAction *>(QStringLiteral("upAction"))->isEnabled());
+}
+
+void MainWindowTest::trashSupportsBothViews()
+{
+    MainWindow w(QDir::homePath());
+    w.show();
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    tab->setTrashService(new TrashService);
+    QVERIFY(tab->goTo(FileTab::TrashRoute));
+    QApplication::processEvents();
+
+    auto *tree = tab->findChild<QTreeView *>(QStringLiteral("fileList"));
+    auto *icons = tab->findChild<QListView *>(QStringLiteral("fileIcons"));
+    auto *grid = w.findChild<QAction *>(QStringLiteral("gridViewAction"));
+    auto *list = w.findChild<QAction *>(QStringLiteral("listViewAction"));
+    QVERIFY(tree && icons && grid && list);
+
+    grid->trigger();
+    QApplication::processEvents();
+    QVERIFY(icons->isVisible());
+    QVERIFY(!tree->isVisible());
+
+    list->trigger();
+    QApplication::processEvents();
+    QVERIFY(tree->isVisible());
+    QVERIFY(!icons->isVisible());
+}
+
+void MainWindowTest::trashPlaceInSidebar()
+{
+    MainWindow w(QDir::homePath());
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+
+    auto *places = tab->findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+
+    bool foundTrash = false;
+    for (int i = 0; i < places->count(); ++i) {
+        QListWidgetItem *it = places->item(i);
+        if (it->data(Qt::UserRole).toString() == FileTab::TrashRoute) {
+            foundTrash = true;
+            QCOMPARE(it->text(), QStringLiteral("Lixeira"));
+        }
+    }
+    QVERIFY(foundTrash);
+
+    // A entrada da Lixeira é própria (grupo "trash"), não um lugar genérico:
+    // abrir a rota precisa deixá-la selecionada na lateral.
+    QVERIFY(tab->goTo(FileTab::TrashRoute));
+    QCOMPARE(places->currentRow() >= 0, true);
+    QCOMPARE(places->currentItem()->data(Qt::UserRole).toString(), FileTab::TrashRoute);
+}
+
+void MainWindowTest::trashLoadsWithoutManualServiceInjection()
+{
+    MainWindow w(QDir::homePath());
+    w.show();
+    QApplication::processEvents();
+
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    // Nenhuma injeção manual: o serviço vem do próprio MainWindow.
+    QVERIFY(tab->trashModel() != nullptr);
+    QVERIFY(tab->trashModel()->hasService());
 }
 
 QTEST_MAIN(MainWindowTest)

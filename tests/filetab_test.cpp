@@ -1,4 +1,44 @@
+#include "TrashService.h"
+#include "TrashModel.h"
+
 #include <QtTest>
+#include <QShortcut>
+
+static TrashItem placeItemInTrash(const QString &root, const QString &id,
+                                  const QString &sourceFile, const QString &pathValue);
+static void writeTrashinfo(const QString &root, const QString &id, const QString &contents);
+
+static TrashItem placeItemInTrash(const QString &root, const QString &id,
+                                  const QString &sourceFile, const QString &pathValue)
+{
+    QDir filesDir(root + "/files");
+    filesDir.mkpath(".");
+    const bool copied = QFile::copy(sourceFile, filesDir.filePath(id));
+    if (!copied)
+        qFatal("não pôde copiar %s para %s", qPrintable(sourceFile),
+               qPrintable(filesDir.filePath(id)));
+    writeTrashinfo(root, id,
+                   QStringLiteral("[Trash Info]\nPath=%1\nDeletionDate=2026-01-01T00:00:00\n")
+                       .arg(pathValue));
+    TrashItem item;
+    item.id = id;
+    item.trashedPath = filesDir.filePath(id);
+    item.name = QFileInfo(pathValue).fileName();
+    item.originDir = QFileInfo(pathValue).dir().absolutePath();
+    item.originPath = pathValue;
+    item.restorable = true;
+    return item;
+}
+
+static void writeTrashinfo(const QString &root, const QString &id, const QString &contents)
+{
+    QDir infoDir(root + "/info");
+    infoDir.mkpath(".");
+    const QString path = infoDir.filePath(id + QLatin1String(".trashinfo"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(contents.toUtf8());
+}
 
 #include <cerrno>
 #include <cstring>
@@ -42,6 +82,8 @@
 #include <QPointer>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QSemaphore>
+#include <QThreadPool>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QStyleOptionViewItem>
@@ -578,6 +620,14 @@ private slots:
     void nonModalFromMenu();
     void placesMenuOffersAddFavoriteWithoutFavorites();
     void placesAddedFavoriteSurvivesReopen();
+    void enterAndExitTrashRouteRestoresProxyModel();
+    void trashContextMenuOffersRestore();
+    void trashBlocksFolderActions();
+    void trashCopyAndCutDoNotExposeOriginPath();
+    void trashUnrestorableItemIsNotRestorable();
+    void trashEnterRestoresOnceWithoutLauncher();
+    void trashTwoRestoresConcurrently();
+    void cleanup();
 };
 
 void FileTabTest::navigationBackForwardUp()
@@ -3819,10 +3869,23 @@ void FileTabTest::sectionHeadersAreNotPlaces()
     QVERIFY(!places->currentItem()->data(FileTab::PlaceSectionRole).isValid());
 
     int sections = 0;
-    for (int i = 0; i < places->count(); ++i)
-        if (places->item(i)->data(FileTab::PlaceSectionRole).isValid())
+    int separators = 0;
+    for (int i = 0; i < places->count(); ++i) {
+        QListWidgetItem *item = places->item(i);
+        const QString role = item->data(FileTab::PlaceSectionRole).toString();
+        if (role == QStringLiteral("separator")) {
+            ++separators;
+            continue;
+        }
+        if (item->data(FileTab::PlaceSectionRole).isValid()) {
             ++sections;
-    QVERIFY2(sections >= 2, "grupos da lateral precisam existir como seções");
+            const QString group = item->data(FileTab::PlaceGroupRole).toString();
+            QVERIFY2(group != QStringLiteral("places") && group != QStringLiteral("tab"),
+                     "cabeçalhos Lugares/Da aba não devem mais existir");
+        }
+    }
+    QCOMPARE(separators, 1);
+    QVERIFY2(sections >= 1, "Dispositivos permanece como cabeçalho da lateral");
 }
 
 void FileTabTest::menuShortcutsByPreset()
@@ -4294,5 +4357,357 @@ void FileTabTest::placesAddedFavoriteSurvivesReopen()
     QVERIFY2(findPlaceItem(places2, folder), "favorito adicionado não reapareceu na lateral");
 }
 
-QTEST_MAIN(FileTabTest)
+void FileTabTest::cleanup()
+{
+    // Limpa a lixeira entre testes para isolamento
+    const QString trashRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash";
+    QDir filesDir(trashRoot + "/files");
+    QDir infoDir(trashRoot + "/info");
+    if (filesDir.exists()) {
+        for (const QString &f : filesDir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden)) {
+            const QString path = filesDir.filePath(f);
+            QFileInfo fi(path);
+            if (fi.isDir())
+                QDir(path).removeRecursively();
+            else
+                QFile::remove(path);
+        }
+    }
+    if (infoDir.exists()) {
+        for (const QString &f : infoDir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden))
+            QFile::remove(infoDir.filePath(f));
+    }
+}
+
+void FileTabTest::enterAndExitTrashRouteRestoresProxyModel()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    FileTab tab(dir.path());
+    auto *trashService = new TrashService;
+    tab.setTrashService(trashService);
+
+    QVERIFY(tab.goTo(FileTab::TrashRoute));
+    QVERIFY(tab.isTrash());
+    QVERIFY(tab.isVirtualRoute());
+
+    // Ao sair da Lixeira, a view voltou ao ThumbnailProxy e ao root da pasta real:
+    QVERIFY(tab.goTo(dir.path()));
+    QVERIFY(!tab.isTrash());
+    QCOMPARE(tab.currentPath(), dir.path());
+    QVERIFY(tab.isProxyModelActive());
+}
+
+void FileTabTest::trashContextMenuOffersRestore()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    const QString trashRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash";
+    // Isolamento: remove itens de testes anteriores
+    QDir filesDir(trashRoot + "/files");
+    QDir infoDir(trashRoot + "/info");
+    if (filesDir.exists()) {
+        for (const QString &f : filesDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
+            QFile::remove(filesDir.filePath(f));
+    }
+    if (infoDir.exists()) {
+        for (const QString &f : infoDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
+            QFile::remove(infoDir.filePath(f));
+    }
+
+    const QString sourceDir = trashRoot + "/test-source";
+    QDir().mkpath(sourceDir);
+    const QString file = sourceDir + "/para restaurar.txt";
+    QVERIFY(QFile(file).open(QIODevice::WriteOnly));
+
+    const TrashItem item = placeItemInTrash(trashRoot, QStringLiteral("restaurar.txt"), file, file);
+
+    // Arquivo original removido ao ser enviado para a Lixeira
+    QVERIFY(QFile::remove(file));
+
+    FileTab tab(dir.path());
+    auto *trashService = new TrashService(trashRoot);
+    tab.setTrashService(trashService);
+    QVERIFY(tab.goTo(FileTab::TrashRoute));
+
+    // Adiciona o item diretamente ao modelo (evita carga assíncrona)
+    tab.trashModel()->applyItems({item});
+
+    // Seleciona o item na view e restaura via Enter/atalho
+    QAbstractItemView *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    QVERIFY(view->model()->rowCount() > 0);
+    const QModelIndex idx = view->model()->index(0, 0);
+    view->selectionModel()->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    view->setCurrentIndex(idx);
+
+    // Segura a fila de workers para observar a janela enquanto a restauração está pendente.
+    QThreadPool *pool = QThreadPool::globalInstance();
+    pool->waitForDone();
+    const int previousMaxThreads = pool->maxThreadCount();
+    pool->setMaxThreadCount(1);
+    const auto restorePool = qScopeGuard([pool, previousMaxThreads] {
+        pool->waitForDone();
+        pool->setMaxThreadCount(previousMaxThreads);
+    });
+    QSemaphore blockerStarted;
+    QSemaphore releaseBlocker;
+    pool->start([&] {
+        blockerStarted.release();
+        releaseBlocker.acquire();
+    });
+    blockerStarted.acquire();
+
+    // Restaura via método público (mesmo fluxo da ação Restaurar do menu)
+    QSignalSpy restoredSpy(&tab, &FileTab::restoreFinished);
+    QVERIFY(tab.restoreSelected());
+    bool uiProcessedEvent = false;
+    bool restoreWasPendingDuringEvent = false;
+    QTimer::singleShot(0, &tab, [&] {
+        uiProcessedEvent = true;
+        restoreWasPendingDuringEvent = QFile::exists(trashRoot + "/files/" + item.id);
+        releaseBlocker.release();
+    });
+    QTRY_VERIFY(uiProcessedEvent);
+    QVERIFY(restoreWasPendingDuringEvent);
+    QTRY_COMPARE(restoredSpy.count(), 1);
+
+    QVERIFY(!QFile::exists(trashRoot + "/files/" + item.id));
+    QVERIFY(!QFile::exists(trashRoot + "/info/" + item.id + QLatin1String(".trashinfo")));
+    QVERIFY(QFile::exists(file));
+}
+
+void FileTabTest::trashBlocksFolderActions()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    FileTab tab(dir.path());
+    auto *trashService = new TrashService;
+    tab.setTrashService(trashService);
+
+    QVERIFY(tab.goTo(dir.path()));
+    QVERIFY(!tab.isTrash());
+
+    QVERIFY(tab.goTo(FileTab::TrashRoute));
+    QVERIFY(tab.isTrash());
+
+    QVERIFY(!tab.findChild<QShortcut *>(QStringLiteral("deleteShortcut"))->isEnabled());
+    QVERIFY(!tab.findChild<QShortcut *>(QStringLiteral("shiftDeleteShortcut"))->isEnabled());
+    QVERIFY(!tab.findChild<QShortcut *>(QStringLiteral("f2Shortcut"))->isEnabled());
+}
+
+void FileTabTest::trashCopyAndCutDoNotExposeOriginPath()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString root = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash";
+    const QString origin = dir.filePath(QStringLiteral("alvo.txt"));
+    QFile source(dir.filePath(QStringLiteral("fonte.txt")));
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    source.write("conteudo da lixeira");
+    source.close();
+    const QString id = QFileInfo(dir.path()).fileName();
+    const TrashItem item = placeItemInTrash(root, id, source.fileName(), origin);
+
+    FileTab tab(dir.path());
+    auto *service = new TrashService;
+    tab.setTrashService(service);
+    QVERIFY(tab.goTo(FileTab::TrashRoute));
+    tab.trashModel()->applyItems({item});
+    auto *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    const QModelIndex idx = view->model()->index(0, 0);
+    view->setCurrentIndex(idx);
+    view->selectionModel()->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    QCOMPARE(tab.selectedPaths(), QStringList{});
+
+    QFile occupied(origin);
+    QVERIFY(occupied.open(QIODevice::WriteOnly));
+    occupied.write("arquivo diferente");
+    occupied.close();
+    QTest::keyClick(view, Qt::Key_C, Qt::ControlModifier);
+    const QMimeData *copied = QApplication::clipboard()->mimeData();
+    QVERIFY(!copied || !copied->hasUrls());
+    QTest::keyClick(view, Qt::Key_X, Qt::ControlModifier);
+    QFile check(origin);
+    QVERIFY(check.open(QIODevice::ReadOnly));
+    QCOMPARE(check.readAll(), QByteArray("arquivo diferente"));
+}
+
+void FileTabTest::trashUnrestorableItemIsNotRestorable()
+{
+    const QString trashRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash";
+    // Isolamento: remove itens de testes anteriores
+    QDir filesDir(trashRoot + "/files");
+    QDir infoDir(trashRoot + "/info");
+    if (filesDir.exists()) {
+        for (const QString &f : filesDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
+            QFile::remove(filesDir.filePath(f));
+    }
+    if (infoDir.exists()) {
+        for (const QString &f : infoDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
+            QFile::remove(infoDir.filePath(f));
+    }
+
+    QDir().mkpath(trashRoot + "/files");
+    QVERIFY(QFile(filesDir.filePath(QStringLiteral("solto.txt"))).open(QIODevice::WriteOnly));
+    // Sem .trashinfo correspondente
+
+    TrashService service(trashRoot);
+    QString error;
+    const QVector<TrashItem> items = service.list(&error);
+    QVERIFY(error.isEmpty());
+    QCOMPARE(items.size(), 1);
+    QVERIFY(!items.first().restorable);
+    QVERIFY(!items.first().problem.isEmpty());
+}
+
+
+void FileTabTest::trashEnterRestoresOnceWithoutLauncher()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString trashRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash";
+    // Isolamento
+    QDir filesDir(trashRoot + "/files");
+    QDir infoDir(trashRoot + "/info");
+    if (filesDir.exists()) {
+        for (const QString &f : filesDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
+            QFile::remove(filesDir.filePath(f));
+    }
+    if (infoDir.exists()) {
+        for (const QString &f : infoDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
+            QFile::remove(infoDir.filePath(f));
+    }
+
+    QTemporaryDir source(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
+    QVERIFY(source.isValid());
+    const QString file = source.filePath("para abrir.txt");
+    QVERIFY(QFile(file).open(QIODevice::WriteOnly));
+
+    const TrashItem item = placeItemInTrash(trashRoot, QStringLiteral("abrir.txt"), file, file);
+    QVERIFY(QFile::remove(file)); // arquivo removido ao ser enviado para a Lixeira
+
+    FileTab tab(dir.path());
+    auto *trashService = new TrashService(trashRoot);
+    tab.setTrashService(trashService);
+    QVERIFY(tab.goTo(FileTab::TrashRoute));
+
+    // Nenhum lançador de arquivos deve ser acionado na Lixeira
+    bool launcherInvoked = false;
+    setOpenUrlHookForTests([&launcherInvoked](const QUrl &) {
+        launcherInvoked = true;
+        return true;
+    });
+    const auto restoreHook = qScopeGuard([] { setOpenUrlHookForTests({}); });
+
+    tab.trashModel()->applyItems({item});
+
+    QAbstractItemView *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    QVERIFY(view->model()->rowCount() > 0);
+    const QModelIndex idx = view->model()->index(0, 0);
+    view->selectionModel()->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    view->setCurrentIndex(idx);
+
+    // Enter/activated na Lixeira restaura uma única vez (mesmo fluxo de restoreSelected)
+    QSignalSpy restoredSpy(&tab, &FileTab::restoreFinished);
+    view->setFocus();
+    QTest::keyClick(view, Qt::Key_Return);
+    QTRY_COMPARE(restoredSpy.count(), 1);
+
+    // O item foi restaurado (não está mais na Lixeira, arquivo original recriado)
+    QTRY_VERIFY(!QFile::exists(trashRoot + "/files/" + item.id));
+    QTRY_VERIFY(!QFile::exists(trashRoot + "/info/" + item.id + QLatin1String(".trashinfo")));
+    QTRY_VERIFY(QFile::exists(file));
+
+    // O lançador de arquivos não foi acionado
+    QVERIFY(!launcherInvoked);
+}
+
+void FileTabTest::trashTwoRestoresConcurrently()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString trashRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash";
+    // Isolamento
+    QDir filesDir(trashRoot + "/files");
+    QDir infoDir(trashRoot + "/info");
+    if (filesDir.exists()) {
+        for (const QString &f : filesDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
+            QFile::remove(filesDir.filePath(f));
+    }
+    if (infoDir.exists()) {
+        for (const QString &f : infoDir.entryList(QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
+            QFile::remove(infoDir.filePath(f));
+    }
+
+    QTemporaryDir source(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
+    QVERIFY(source.isValid());
+    const QString file1 = source.filePath("arquivo1.txt");
+    const QString file2 = source.filePath("arquivo2.txt");
+    QVERIFY(QFile(file1).open(QIODevice::WriteOnly));
+    QVERIFY(QFile(file2).open(QIODevice::WriteOnly));
+
+    const TrashItem item1 = placeItemInTrash(trashRoot, QStringLiteral("arquivo1.txt"), file1, file1);
+    const TrashItem item2 = placeItemInTrash(trashRoot, QStringLiteral("arquivo2.txt"), file2, file2);
+    QVERIFY(QFile::remove(file1));
+    QVERIFY(QFile::remove(file2));
+
+    FileTab tab(dir.path());
+    auto *trashService = new TrashService(trashRoot);
+    tab.setTrashService(trashService);
+    QVERIFY(tab.goTo(FileTab::TrashRoute));
+
+    tab.trashModel()->applyItems({item1, item2});
+
+    QAbstractItemView *view = tab.findChild<QTreeView *>();
+    QVERIFY(view);
+    QVERIFY(view->model()->rowCount() == 2);
+
+    // Primeira restauração: seleciona item1 e dispara
+    view->selectionModel()->select(view->model()->index(0, 0),
+                                   QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    view->setCurrentIndex(view->model()->index(0, 0));
+    QVERIFY(tab.restoreSelected());
+
+    // Segunda restauração: seleciona item2 e dispara imediatamente,
+    // antes de receber o resultado da primeira
+    view->selectionModel()->select(view->model()->index(1, 0),
+                                   QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    view->setCurrentIndex(view->model()->index(1, 0));
+    QVERIFY(tab.restoreSelected());
+
+    // Espia as mensagens de status da interface para confirmar que cada destino
+    // recebe exatamente sua própria mensagem, independente da ordem de conclusão.
+    QSignalSpy statusSpy(&tab, &FileTab::statusMessage);
+
+    // Ambos devem completar: exatamente 2 emissões de restoreFinished
+    QSignalSpy restoreSpy(&tab, &FileTab::restoreFinished);
+    QTRY_COMPARE(restoreSpy.count(), 2);
+
+    // Duas mensagens de status, uma para cada destino correto
+    QTRY_COMPARE(statusSpy.count() >= 2, true);
+    int count1 = 0, count2 = 0;
+    for (const auto &args : statusSpy) {
+        const QString msg = args.at(0).toString();
+        if (msg.contains(file1)) ++count1;
+        if (msg.contains(file2)) ++count2;
+    }
+    QCOMPARE(count1, 1);
+    QCOMPARE(count2, 1);
+
+    // Ambos os arquivos devem estar nos destinos corretos
+    QTRY_VERIFY(QFile::exists(file1));
+    QTRY_VERIFY(QFile::exists(file2));
+    QTRY_VERIFY(!QFile::exists(trashRoot + "/files/" + item1.id));
+    QTRY_VERIFY(!QFile::exists(trashRoot + "/files/" + item2.id));
+    QTRY_VERIFY(!QFile::exists(trashRoot + "/info/" + item1.id + ".trashinfo"));
+    QTRY_VERIFY(!QFile::exists(trashRoot + "/info/" + item2.id + ".trashinfo"));
+}
+
+    QTEST_MAIN(FileTabTest)
 #include "filetab_test.moc"

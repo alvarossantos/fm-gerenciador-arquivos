@@ -9,6 +9,7 @@
 #include "FavoritesModel.h"
 #include "OperationsManager.h"
 #include "RecentesManager.h"
+#include "TrashService.h"
 #include "UiPreferences.h"
 
 class FileTab;
@@ -129,6 +130,7 @@ private:
     OperationsManager m_operations;
     FavoritesModel m_favorites;
     RecentesManager m_recentes;
+    TrashService m_trashService;
     QAction *m_operationsAct = nullptr;
     int m_breadcrumbLimit = 4;
     bool m_bench = false;

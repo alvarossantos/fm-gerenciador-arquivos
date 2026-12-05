@@ -30,6 +30,8 @@ add_executable(fm
   src/RecentesModel.cpp
   src/RecentesManager.cpp
   src/RecentesWorker.cpp
+  src/TrashService.cpp
+  src/TrashModel.cpp
 )
 target_link_libraries(fm PRIVATE Qt6::Widgets Qt6::Svg)
 target_compile_options(fm PRIVATE -Wall -Wextra)
@@ -68,13 +70,18 @@ if(BUILD_TESTING)
   target_link_libraries(theme_manager_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME theme_manager_test COMMAND theme_manager_test)
   set_tests_properties(theme_manager_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  add_executable(trash_test tests/trash_test.cpp src/TrashService.cpp src/TrashModel.cpp)
+  target_include_directories(trash_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(trash_test PRIVATE Qt6::Widgets Qt6::Test)
+  add_test(NAME trash_test COMMAND trash_test)
+  set_tests_properties(trash_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   add_test(NAME bench_smoke COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench_smoke.sh $<TARGET_FILE:fm>)
-  add_executable(filetab_test tests/filetab_test.cpp src/PrismaMenu.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/RecentesModel.cpp src/RecentesManager.cpp src/RecentesWorker.cpp)
+  add_executable(filetab_test tests/filetab_test.cpp src/PrismaMenu.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/RecentesModel.cpp src/RecentesManager.cpp src/RecentesWorker.cpp src/TrashService.cpp src/TrashModel.cpp)
   target_include_directories(filetab_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(filetab_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME filetab_test COMMAND filetab_test)
   set_tests_properties(filetab_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-  add_executable(mainwindow_test tests/mainwindow_test.cpp src/MainWindow.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThemeManager.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/FileOperations.cpp src/OperationsManager.cpp src/OperationsPanel.cpp src/RecentesManager.cpp src/RecentesWorker.cpp src/RecentesModel.cpp resources/themes.qrc resources/icons.qrc src/PrismaIcons.cpp src/PrismaMenu.cpp)
+  add_executable(mainwindow_test tests/mainwindow_test.cpp src/MainWindow.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThemeManager.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/FileOperations.cpp src/OperationsManager.cpp src/OperationsPanel.cpp src/RecentesManager.cpp src/RecentesWorker.cpp src/RecentesModel.cpp src/TrashService.cpp src/TrashModel.cpp resources/themes.qrc resources/icons.qrc src/PrismaIcons.cpp src/PrismaMenu.cpp)
   target_include_directories(mainwindow_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(mainwindow_test PRIVATE Qt6::Widgets Qt6::Svg Qt6::Test)
   add_test(NAME mainwindow_test COMMAND mainwindow_test)

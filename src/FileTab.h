@@ -1,5 +1,6 @@
 #pragma once
 #include <QModelIndex>
+#include <QMetaObject>
 #include <QRect>
 #include <QSize>
 #include <QStringList>
@@ -11,6 +12,7 @@
 
 #include "FileOperations.h"
 #include "UiPreferences.h"
+#include "TrashService.h"
 
 class FavoritesModel;
 class RecentesModel;
@@ -37,6 +39,21 @@ class DensityDelegate;
 class GridLegendDelegate;
 class PropertiesDialog;
 class ThumbnailProxy;
+class TrashService;
+class TrashModel;
+
+// Produtor que sobrevê à tarefa de restauração: a conexão enfileirada é
+// estabelecida antes de iniciar o worker, que entrega o resultado sem
+// consultar a aba diretamente.
+class TrashRestoreProducer : public QObject {
+    Q_OBJECT
+public:
+    explicit TrashRestoreProducer(QObject *parent = nullptr)
+        : QObject(parent) {}
+
+signals:
+    void restoreDone(TrashItem item, RestoreStatus status, QString detail);
+};
 
 using RestoreBackupHook = std::function<bool(const QString &, const QString &)>;
 void setRestoreBackupHookForTests(RestoreBackupHook hook);
@@ -83,11 +100,14 @@ public:
     static constexpr int FavoriteIndexRole = Qt::UserRole + 3;
     static inline const QString HomeRoute = QStringLiteral("fm://inicio");
     static inline const QString RecentesRoute = QStringLiteral("fm://recentes");
+    static inline const QString TrashRoute = QStringLiteral("fm://lixeira");
 
     void setFavorites(FavoritesModel *model);
     void setRecentesModel(RecentesModel *model);
     void setRecentesManager(RecentesManager *manager);
+    void setTrashService(TrashService *service);
     RecentesModel *recentesModel() const { return m_recentes; }
+    TrashModel *trashModel() const { return m_trashModel; }
     void applyUiPreferences(const UiPreferences &prefs);
     void setOperationsEnabled(bool enabled) { m_operationsEnabled = enabled; }
     QString menuLabel(const QString &label, const QString &shortcut = QString()) const;
@@ -97,8 +117,10 @@ public:
     QString currentPath() const { return m_path; }
     bool isHome() const { return m_path == HomeRoute; }
     bool isRecentes() const { return m_path == RecentesRoute; }
-    bool isVirtualRoute() const { return isHome() || isRecentes(); }
+    bool isTrash() const { return m_path == TrashRoute; }
+    bool isVirtualRoute() const { return isHome() || isRecentes() || isTrash(); }
     QString currentDirectory() const { return isVirtualRoute() ? m_realPath : m_path; }
+    bool isProxyModelActive() const { return m_proxySourceModel == m_proxy; }
     bool canGoBack() const { return m_histIdx > 0; }
     bool canGoForward() const { return m_histIdx < m_history.size() - 1; }
 
@@ -120,6 +142,8 @@ public:
     Qt::SortOrder sortOrder() const { return m_sortOrder; }
     void setSort(int column, Qt::SortOrder order);
     void applySort();
+    bool restoreSelected();
+    QStringList selectedPaths() const;
     void setPreviewVisible(bool visible);
     void setShowHidden(bool show);
     void setViewActions(QAction *list, QAction *grid, QAction *preview, QAction *hidden,
@@ -137,6 +161,7 @@ signals:
     void openInNewTab(const QString &path);
     void customizeRequested();
     void operationRequested(const FileOps::Request &request);
+    void restoreFinished(bool restored);
     void archiveStarted(QProcess *process, QString caption, std::function<void()> cancel);
     void archiveFinished(QProcess *process, QString status);
 
@@ -146,6 +171,7 @@ protected:
     bool blockHomeAction();
 
 private slots:
+    void handleRestoreFinished(const TrashItem &item, RestoreStatus status, const QString &detail);
     void updateGridCell();
     void applyFolderFilter();
     void rebuildPlaces();
@@ -162,12 +188,11 @@ public:
     void openPath(const QString &path);
     void registerOpening(const QString &path);
     void openWithDesktop(const QString &desktop, const QString &path);
+    void showContextMenu(const QPoint &pos);
 
 private:
     QAbstractItemView *currentView() const;
-    QStringList selectedPaths() const;
     QString pathOf(const QModelIndex &proxyIndex) const;
-    void showContextMenu(const QPoint &pos);
     void trackFolderFilterModel(ThumbnailProxy *proxy);
     void addViewMenu(QMenu *menu);
     void addOpenWithMenu(QMenu *menu, const QString &path);
@@ -176,6 +201,7 @@ private:
     void onSelectionChanged();
     void updatePreview();
     void updatePlacesSelection();
+    void updatePlacesSeparator();
     void addFavoriteViaDialog();
     void appendFavoriteActions(QMenu *menu, QListWidgetItem *item);
     void addNewMenu(QMenu *menu);
@@ -206,6 +232,9 @@ private:
 
     QFileSystemModel *m_model;
     ThumbnailProxy *m_proxy;
+    TrashModel *m_trashModel = nullptr;
+    ThumbnailProxy *m_proxySourceModel = nullptr;
+    TrashService *m_trashService = nullptr;
     QTreeView *m_tree;
     QListView *m_icons;
     QStackedWidget *m_stack;
