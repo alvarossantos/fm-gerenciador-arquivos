@@ -109,6 +109,12 @@ if(BUILD_TESTING)
   add_test(NAME toolbutton_state_test COMMAND toolbutton_state_test)
   set_tests_properties(toolbutton_state_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+  add_executable(menu_hover_test tests/menu_hover_test.cpp src/MenuHoverStyle.cpp src/PrismaStyle.cpp src/PrismaMotion.cpp)
+  target_include_directories(menu_hover_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(menu_hover_test PRIVATE Qt6::Widgets Qt6::Test)
+  add_test(NAME menu_hover_test COMMAND menu_hover_test)
+  set_tests_properties(menu_hover_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
   add_executable(settings_migration_test tests/settings_migration_test.cpp src/SettingsMigration.cpp)
   target_include_directories(settings_migration_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(settings_migration_test PRIVATE Qt6::Core Qt6::Test)
