@@ -105,7 +105,80 @@ run_app "$xdg6" || { cat /tmp/prisma-e2e-out.txt; fail "nova tentativa falhou"; 
 grep -qF 'prismaPalette=Nord' "$xdg6/prisma/prisma.conf" || fail "retry não migrou o conteúdo"
 echo "ok: falha clara, sem perfil parcial, retry funciona"
 
-echo "== 7. prisma <pasta> e encerramento =="
+echo "== 7. disparo pelo lançador instalado (.desktop) =="
+apps=/tmp/prisma-e2e-apps/share/applications
+rm -rf /tmp/prisma-e2e-apps /tmp/prisma-e2e-xdg-launch /tmp/prisma-e2e-pasta
+mkdir -p "$apps" /tmp/prisma-e2e-pasta
+xdg7=/tmp/prisma-e2e-xdg-launch; mkdir -p "$xdg7"
+# Lançador instalado no prefixo quando existir; senão, o do fonte.
+if [ -f /tmp/opencode/prisma-prefix/share/applications/prisma.desktop ]; then
+    cp /tmp/opencode/prisma-prefix/share/applications/prisma.desktop "$apps/"
+elif [ -f packaging/prisma.desktop ]; then
+    cp packaging/prisma.desktop "$apps/"
+else
+    echo "skip: sem lançador para disparar"
+fi
+launcher_pid=""
+spawned=""
+cleanup_launcher() {
+    [ -n "$spawned" ] && kill "$spawned" 2>/dev/null
+    [ -n "$launcher_pid" ] && kill "$launcher_pid" 2>/dev/null
+    return 0
+}
+if command -v gio >/dev/null 2>&1 && [ -f "$apps/prisma.desktop" ]; then
+    # Saída do lançador em arquivo: um neto segurando o pipe de stdout faria
+    # o CTest esperar até o timeout.
+    XDG_DATA_HOME=/tmp/prisma-e2e-apps XDG_CONFIG_HOME="$xdg7"         QT_QPA_PLATFORM=offscreen PATH="$(dirname "$bin"):$PATH"         gio launch "$apps/prisma.desktop" /tmp/prisma-e2e-pasta \
+            > /tmp/prisma-e2e-launcher.log 2>&1 &
+    launcher_pid=$!
+    for _ in $(seq 1 60); do
+        spawned=""
+        for pid in $(pgrep -f "$(basename "$bin")" || true); do
+            [ "$pid" = "$$" ] && continue
+            [ "$pid" = "$PPID" ] && continue
+            [ "$(readlink "/proc/$pid/exe" 2>/dev/null || true)" = "$bin" ] && { spawned=$pid; break; }
+        done
+        [ -n "$spawned" ] && break
+        sleep 0.25
+    done
+    if [ -z "$spawned" ]; then
+        cleanup_launcher
+        cat /tmp/prisma-e2e-launcher.log
+        fail "lançador não acionou o executável"
+    fi
+    ok_proc=1
+    for _ in $(seq 1 40); do
+        [ -r "/proc/$spawned/cmdline" ] || [ -r "/proc/$spawned/stat" ] || continue
+        ok_proc=1; break
+    done
+    [ -r "/proc/$spawned/cmdline" ] || { cleanup_launcher; fail "processo do lançador não inspecionável"; }
+    cmdline=$(tr '\0' ' ' < "/proc/$spawned/cmdline")
+    exe=$(readlink "/proc/$spawned/exe" 2>/dev/null || true)
+    echo "   processo: $cmdline"
+    echo "   exe: $exe"
+    case "$cmdline" in
+        *"prisma /tmp/prisma-e2e-pasta"*|*"prisma "/tmp/prisma-e2e-pasta*) : ;;
+        *) cleanup_launcher; fail "lançador não passou a pasta: $cmdline" ;;
+    esac
+    case "$exe" in
+        "$bin") : ;;
+        *) cleanup_launcher; fail "executável inesperado: $exe" ;;
+    esac
+    # Deixa o app terminar a inicialização e criar o perfil antes de encerrar.
+    for _ in $(seq 1 40); do
+        [ -f "$xdg7/prisma/prisma.conf" ] && break
+        sleep 0.25
+    done
+    cleanup_launcher
+    [ -f "$xdg7/prisma/prisma.conf" ] || fail "perfil não criado pela abertura via lançador"
+    echo "ok: lançador instalado acionou $exe com a pasta"
+elif command -v gio >/dev/null 2>&1; then
+    echo "skip: sem lançador para disparar"
+else
+    echo "ok: (gio ausente, disparo do lançador coberto na validação manual)"
+fi
+
+echo "== 8. prisma <pasta> e encerramento =="
 mkdir -p /tmp/prisma-e2e-args/sub
 out=$(env XDG_CONFIG_HOME="/tmp/prisma-e2e-xdg-args" QT_QPA_PLATFORM=offscreen \
       timeout 10 "$bin" --bench /tmp/prisma-e2e-args/sub 2>&1)

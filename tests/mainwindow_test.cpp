@@ -582,6 +582,7 @@ private slots:
     void prismaCatalogActionsApplyPalette();
     void prismaImportPersistsAndApplies();
     void newWindowEnvironmentDropsInheritedShellFile();
+    void newWindowSpawnsProgramWithDirectoryAndTheme();
     void themeEnvPrefersPrismaOverLegacy();
     void themeShellActionAvailableWithoutSavedFile();
     void cliThemeFileDoesNotOverwriteSavedMode();
@@ -4659,6 +4660,143 @@ void MainWindowTest::prismaImportPersistsAndApplies()
     QCOMPARE(s.value(QStringLiteral("theme/mode")).toString(), QStringLiteral("prisma"));
     QCOMPARE(s.value(QStringLiteral("theme/prismaImportFile")).toString(), import);
     QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#101014")));
+}
+
+// Gravador de argv + variáveis de tema relevante para o filho, usado para
+// observar o spawn real de "Nova janela" sem abrir uma janela de verdade.
+static QString writeRecorderScript(const QString &dir)
+{
+    const QString script = dir + QStringLiteral("/record.sh");
+    QFile f(script);
+    if (!f.open(QIODevice::WriteOnly))
+        return {};
+    const QString body = QStringLiteral(
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$@\" > %1/argv.txt\n"
+        "env > %1/env.txt\n").arg(dir);
+    if (f.write(body.toUtf8()) != body.toUtf8().size())
+        return {};
+    f.close();
+    return QFileInfo(script).absoluteFilePath();
+}
+
+static QString waitForFile(const QString &path)
+{
+    for (int i = 0; i < 100 && !QFileInfo::exists(path); ++i)
+        QTest::qWait(50);
+    return QFileInfo::exists(path) ? path : QString();
+}
+
+static QString readText(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return QString::fromUtf8(f.readAll());
+}
+
+void MainWindowTest::newWindowSpawnsProgramWithDirectoryAndTheme()
+{
+    // Sem seam, o programa do filho é o executável em execução: no app de
+    // verdade, o prisma instalado. A seam só serve para observar o spawn.
+    QCOMPARE(MainWindow::newWindowProgram(), QCoreApplication::applicationFilePath());
+
+    TempConfig config;
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString home = QDir(root.path()).filePath(QStringLiteral("home"));
+    QVERIFY(QDir().mkpath(home));
+    const QString theme = QDir(root.path()).filePath(QStringLiteral("theme.json"));
+    { QFile f(theme); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("{}"); }
+
+    const QString recorder = writeRecorderScript(root.path());
+    QVERIFY(!recorder.isEmpty());
+    QVERIFY(QFile::setPermissions(recorder,
+                                  QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+                                      | QFile::ReadGroup | QFile::ExeGroup
+                                      | QFile::ReadOther | QFile::ExeOther));
+    MainWindow::setNewWindowProgramForTests(recorder);
+    const auto reset = qScopeGuard([] { MainWindow::setNewWindowProgramForTests(QString()); });
+
+    qputenv("PRISMA_THEME_MODE", "dark"); // herdada: sem remoção no filho
+
+    // Caso 1: tema Shell salvo — a fonte vai em --theme-file e o filho não
+    // recebe nenhuma variável de arquivo.
+    {
+        QSettings s(AppSettings::organization(), AppSettings::application());
+        s.setValue(QStringLiteral("theme/mode"), QStringLiteral("shell"));
+        s.setValue(QStringLiteral("theme/file"), theme);
+    }
+    {
+        MainWindow w(home);
+        // Mesma ligação que main.cpp faz.
+        QObject::connect(&w, &MainWindow::newWindowRequested, &w,
+                         [&w](const QStringList &a) { w.openNewWindow(a); });
+        w.setThemeFile(theme);
+        auto *action = w.findChild<QAction *>(QStringLiteral("newWindowAction"));
+        QVERIFY(action);
+        action->trigger();
+
+        const QString argvFile = waitForFile(root.path() + QStringLiteral("/argv.txt"));
+        QVERIFY2(!argvFile.isEmpty(), "filho de Nova janela não gravou argv");
+        const QStringList argv
+            = readText(argvFile).split('\n', Qt::SkipEmptyParts);
+        QCOMPARE(argv.value(0), home);
+        QCOMPARE(argv.value(1), QStringLiteral("--theme-file"));
+        QCOMPARE(argv.value(2), theme);
+
+        const QString envFile = waitForFile(root.path() + QStringLiteral("/env.txt"));
+        QVERIFY2(!envFile.isEmpty(), "filho de Nova janela não gravou env");
+        const QString envBody = readText(envFile);
+        QVERIFY2(!envBody.contains(QStringLiteral("\nFM_THEME_FILE="))
+                     && !envBody.startsWith(QStringLiteral("FM_THEME_FILE=")),
+                 qPrintable("FM_THEME_FILE vazou para o filho:\n" + envBody));
+        QVERIFY2(!envBody.contains(QStringLiteral("\nPRISMA_THEME_FILE="))
+                     && !envBody.startsWith(QStringLiteral("PRISMA_THEME_FILE=")),
+                 qPrintable("PRISMA_THEME_FILE vazou para o filho:\n" + envBody));
+        QVERIFY2(envBody.contains(QStringLiteral("PRISMA_THEME_MODE=dark")),
+                 qPrintable("PRISMA_THEME_MODE deveria ser herdada:\n" + envBody));
+    }
+
+    // Caso 2: variável legada FM_THEME_FILE força Shell nesta sessão — mesmo
+    // caminho: arquivo nos argumentos, variável fora do ambiente do filho.
+    QFile::remove(root.path() + QStringLiteral("/argv.txt"));
+    QFile::remove(root.path() + QStringLiteral("/env.txt"));
+    const QByteArray oldEnv = qgetenv("FM_THEME_FILE");
+    qputenv("FM_THEME_FILE", theme.toUtf8());
+    const auto restoreEnv = qScopeGuard([&oldEnv] {
+        if (oldEnv.isNull())
+            qunsetenv("FM_THEME_FILE");
+        else
+            qputenv("FM_THEME_FILE", oldEnv);
+    });
+    {
+        MainWindow w(home);
+        QObject::connect(&w, &MainWindow::newWindowRequested, &w,
+                         [&w](const QStringList &a) { w.openNewWindow(a); });
+        w.setThemeFile(theme); // espelha o que main.cpp faz com a variável
+        auto *action = w.findChild<QAction *>(QStringLiteral("newWindowAction"));
+        QVERIFY(action);
+        action->trigger();
+
+        // O gravador reescreve o mesmo argv.txt; esperar o novo conteúdo.
+        for (int i = 0; i < 100; ++i) {
+            QTest::qWait(50);
+            const QStringList argv
+                = readText(root.path() + QStringLiteral("/argv.txt")).split('\n', Qt::SkipEmptyParts);
+            if (argv.value(1) == QStringLiteral("--theme-file"))
+                break;
+        }
+        const QStringList argv
+                = readText(root.path() + QStringLiteral("/argv.txt")).split('\n', Qt::SkipEmptyParts);
+        QCOMPARE(argv.value(1), QStringLiteral("--theme-file"));
+        QCOMPARE(argv.value(2), theme);
+        const QString envBody = readText(root.path() + QStringLiteral("/env.txt"));
+        QVERIFY2(!envBody.contains(QStringLiteral("\nFM_THEME_FILE="))
+                     && !envBody.startsWith(QStringLiteral("FM_THEME_FILE=")),
+                 qPrintable("FM_THEME_FILE vazou para o filho:\n" + envBody));
+    }
+    qunsetenv("PRISMA_THEME_MODE");
 }
 
 void MainWindowTest::newWindowEnvironmentDropsInheritedShellFile()

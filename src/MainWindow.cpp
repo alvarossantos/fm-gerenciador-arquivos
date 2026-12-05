@@ -844,6 +844,33 @@ QProcessEnvironment MainWindow::newWindowEnvironment()
     return env;
 }
 
+QString MainWindow::newWindowProgram()
+{
+    const QString overrideProgram = newWindowProgramForTests();
+    return overrideProgram.isEmpty() ? QCoreApplication::applicationFilePath()
+                                     : overrideProgram;
+}
+
+QString &MainWindow::newWindowProgramForTests()
+{
+    static QString program;
+    return program;
+}
+
+void MainWindow::setNewWindowProgramForTests(const QString &program)
+{
+    newWindowProgramForTests() = program;
+}
+
+void MainWindow::openNewWindow(const QStringList &args)
+{
+    QProcess child;
+    child.setProgram(newWindowProgram());
+    child.setArguments(args);
+    child.setProcessEnvironment(newWindowEnvironment());
+    child.startDetached();
+}
+
 UiPreferences MainWindow::uiPreferences() const
 {
     return m_ui;

@@ -44,6 +44,12 @@ public:
     // Ambiente do processo filho de "Nova janela": a fonte shell vai nos
     // argumentos, então a variável herdada não pode reativá-la.
     static QProcessEnvironment newWindowEnvironment();
+    // Inicia uma nova janela: o próprio executável (applicationFilePath, ou o
+    // programa fixado pelos testes) com os argumentos pedidos.
+    void openNewWindow(const QStringList &args);
+    static QString newWindowProgram();
+    static QString &newWindowProgramForTests();
+    static void setNewWindowProgramForTests(const QString &program);
     static void setShellFileDialogHookForTests(std::function<QString()> hook) { shellFileDialogHook() = std::move(hook); }
     static void setPrismaImportHookForTests(std::function<QString()> hook) { prismaImportHook() = std::move(hook); }
     FavoritesModel *favorites() { return &m_favorites; }

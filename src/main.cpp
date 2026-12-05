@@ -103,13 +103,8 @@ int main(int argc, char *argv[])
     if (initialMode == ThemeManager::Mode::Shell)
         w.setThemeFile(shellFile);
     w.setThemeManager(&theme);
-    QObject::connect(&w, &MainWindow::newWindowRequested, &w, [](const QStringList &args) {
-        QProcess child;
-        child.setProgram(QCoreApplication::applicationFilePath());
-        child.setArguments(args);
-        child.setProcessEnvironment(MainWindow::newWindowEnvironment());
-        child.startDetached();
-    });
+    QObject::connect(&w, &MainWindow::newWindowRequested, &w,
+                     [&w](const QStringList &args) { w.openNewWindow(args); });
     w.setBenchMode(parser.isSet(benchOpt));
     QObject::connect(&w, &MainWindow::firstPaint, &w, [&elapsed] {
         std::fprintf(stderr, "tempo até a primeira pintura: %lld ms\n",
