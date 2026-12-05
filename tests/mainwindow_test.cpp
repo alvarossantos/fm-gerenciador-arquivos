@@ -68,6 +68,10 @@
 #include "FileOperations.h"
 #include "FileTab.h"
 #include "MainWindow.h"
+#include "MenuHoverStyle.h"
+#include "PrismaStyle.h"
+#include "PrismaMotion.h"
+#include "PrismaToolButton.h"
 #include "OperationsManager.h"
 #include "PrismaIcons.h"
 #include "RecentesModel.h"
@@ -518,6 +522,7 @@ private slots:
     void prismaIconResourcesAreEmbedded();
     void toolbarIconsFollowThemePalette();
     void menusUseRoundedPopupAttributes();
+    void toolbarButtonsShareTokensAndActiveState();
     void systemPaletteChangeRetintsToolbarIcons();
     void shortcutActionsHaveReadableLabels();
     void viewModeSwitchesBothWaysFromToolbarAndContextMenu();
@@ -1517,7 +1522,55 @@ void MainWindowTest::menusUseRoundedPopupAttributes()
         QVERIFY2(menu, qPrintable(name));
         QVERIFY2(menu->testAttribute(Qt::WA_TranslucentBackground), qPrintable(name));
         QVERIFY2(menu->windowFlags().testFlag(Qt::FramelessWindowHint), qPrintable(name));
+        // Realce dos itens animado (hover 120 ms), não o ::selected do QSS.
+        // O QSS do app embrulha o estilo (QStyleSheetStyle): desembrulhar a
+        // cadeia até encontrar o MenuHoverStyle.
     }
+    // O realce animado vive na base da cadeia: o QSS embrulha o estilo do app
+    // (QStyleSheetStyle), e ele delega a pintura dos itens para cá.
+    QVERIFY2(qobject_cast<MenuHoverStyle *>(qApp->style()),
+             "MenuHoverStyle não instalado no estilo do app");
+}
+
+void MainWindowTest::toolbarButtonsShareTokensAndActiveState()
+{
+    TempConfig config;
+    MainWindow w(QDir::homePath());
+    w.show();
+
+    // Botões que criamos levam o mesmo raio e altura dos tokens.
+    for (const QString &name : {QStringLiteral("filesMenuButton"),
+                                QStringLiteral("viewMenuButton"),
+                                QStringLiteral("createButton"),
+                                QStringLiteral("breadcrumbOverflow")}) {
+        auto *button = w.findChild<PrismaToolButton *>(name);
+        QVERIFY2(button, qPrintable(name));
+        QCOMPARE(button->minimumHeight(), PrismaStyle::buttonMinHeight());
+    }
+    // Lista/Grade são PrismaToolButton: o ativo persiste sem ponteiro.
+    auto *list = w.findChild<QAction *>(QStringLiteral("listViewAction"));
+    auto *icons = w.findChild<QAction *>(QStringLiteral("gridViewAction"));
+    QVERIFY(list && icons);
+    QList<PrismaToolButton *> viewButtons;
+    for (auto *b : w.findChildren<PrismaToolButton *>()) {
+        if (b->defaultAction() == list || b->defaultAction() == icons)
+            viewButtons.append(b);
+    }
+    QCOMPARE(viewButtons.size(), 2);
+    icons->trigger();
+    QTest::qWait(250);
+    for (auto *b : viewButtons) {
+        const bool active = b->defaultAction() == icons;
+        QCOMPARE(b->activeProgress(), active ? 1.0 : 0.0);
+        // Sem ponteiro sobre o botão, o ativo continua no lugar.
+        QCOMPARE(b->isActive(), active);
+    }
+
+    // Preferência de animações aparece no menu Aparência e respeita o gate.
+    auto *animations = w.findChild<QAction *>(QStringLiteral("animationsAction"));
+    QVERIFY(animations);
+    QVERIFY(animations->isCheckable());
+    QCOMPARE(animations->isChecked(), PrismaMotion::preferenceEnabled());
 }
 
 void MainWindowTest::systemPaletteChangeRetintsToolbarIcons()
@@ -4600,7 +4653,8 @@ void MainWindowTest::themeModeSwitchPersistsAndApplies()
     system->trigger();
     QApplication::processEvents();
     QCOMPARE(s.value(QStringLiteral("theme/mode")).toString(), QStringLiteral("system"));
-    QCOMPARE(qApp->styleSheet(), QString());
+    // Sistema mantém o estilo escopado à barra e aos menus do app.
+    QVERIFY(qApp->styleSheet().contains(QStringLiteral("QToolBar#navigationToolbar")));
 }
 
 void MainWindowTest::newWindowDoesNotReactivatePreviousSourceAfterModeSwitch()

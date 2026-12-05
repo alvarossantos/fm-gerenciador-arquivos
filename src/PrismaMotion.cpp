@@ -34,13 +34,26 @@ bool forcedOff()
     return value == "1" || value == "true" || value == "yes";
 }
 
+namespace {
+
+// true quando o ambiente permite animação. SemDetection disponível (sem
+// gsettings/sem schema), devolve true.
+bool environmentAllowsMotion()
+{
+    if (!g_probe)
+        return true;
+    return g_probe();
+}
+
+} // namespace
+
 bool enabled()
 {
     if (forcedOff())
         return false;
     if (!g_preference)
         return false;
-    if (g_probe && !g_probe())
+    if (!environmentAllowsMotion())
         return false;
     return true;
 }

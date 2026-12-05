@@ -10,6 +10,8 @@
 
 #include "ThemeManager.h"
 
+#include "PrismaStyle.h"
+
 class ThemeManagerTest : public QObject
 {
     Q_OBJECT
@@ -23,7 +25,7 @@ private slots:
     void resolveInitialModeReadsSavedKey();
     void initialModeMigratesLegacyShellFile();
     void modeKeyRoundTrip();
-    void systemModeRestoresNativePaletteAndClearsStyleSheet();
+    void systemModeRestoresNativePaletteAndScopesStyleSheet();
     void nativePaletteFollowsExternalChangesWhileApplied();
     void shellSourceSurvivesExternalPaletteChange();
     void prismaSourceSurvivesExternalPaletteChange();
@@ -117,7 +119,7 @@ void ThemeManagerTest::modeKeyRoundTrip()
              ThemeManager::Mode::System);
 }
 
-void ThemeManagerTest::systemModeRestoresNativePaletteAndClearsStyleSheet()
+void ThemeManagerTest::systemModeRestoresNativePaletteAndScopesStyleSheet()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
@@ -129,7 +131,10 @@ void ThemeManagerTest::systemModeRestoresNativePaletteAndClearsStyleSheet()
     QVERIFY(!qApp->styleSheet().isEmpty());
 
     theme.setMode(ThemeManager::Mode::System);
-    QCOMPARE(qApp->styleSheet(), QString());
+    // Sistema: paleta nativa, mas os controles deste PR continuam estilizados
+    // — escopados à barra e aos menus do app, sem reestilizar o resto.
+    QVERIFY(qApp->styleSheet().contains(QStringLiteral("QToolBar#navigationToolbar")));
+    QVERIFY(qApp->styleSheet().contains(QStringLiteral("border-radius: 8px")));
     QCOMPARE(qApp->palette(), theme.nativePalette());
     QCOMPARE(qApp->palette().color(QPalette::Window), m_defaultWindow);
     QCOMPARE(theme.mode(), ThemeManager::Mode::System);

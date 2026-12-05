@@ -10,6 +10,14 @@
 #include <QStyleOptionMenuItem>
 #include <QVariantAnimation>
 
+void ensureMenuHoverStyle()
+{
+    QStyle *appStyle = QApplication::style();
+    if (qobject_cast<MenuHoverStyle *>(appStyle))
+        return;
+    QApplication::setStyle(new MenuHoverStyle(appStyle));
+}
+
 MenuHoverStyle::MenuHoverStyle(QStyle *base)
     : QProxyStyle(base)
 {

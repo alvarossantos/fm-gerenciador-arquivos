@@ -1,4 +1,8 @@
 #include "MainWindow.h"
+
+#include "AppSettings.h"
+#include "PrismaMotion.h"
+#include "PrismaToolButton.h"
 #include "AppSettings.h"
 
 #include "PrismaIcons.h"
@@ -119,7 +123,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     tb->setMovable(false);
     tb->setToolButtonStyle(Qt::ToolButtonIconOnly);
 
-    m_filesMenuButton = new QToolButton(tb);
+    m_filesMenuButton = new PrismaToolButton(tb);
     m_filesMenuButton->setObjectName(QStringLiteral("filesMenuButton"));
     m_filesMenuButton->setText(tr("Arquivos"));
     m_filesMenuButton->setToolTip(tr("Arquivos"));
@@ -161,7 +165,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_pathBar->setMinimumWidth(80);
     pathContainerLayout->addWidget(m_pathBar);
 
-    m_overflow = new QToolButton(m_pathBar);
+    m_overflow = new PrismaToolButton(m_pathBar);
     m_overflow->setObjectName(QStringLiteral("breadcrumbOverflow"));
     m_overflow->setText(QStringLiteral("…"));
     m_overflow->setToolTip(tr("Ancestrais ocultos"));
@@ -213,7 +217,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
         }
     });
 
-    m_viewMenuButton = new QToolButton(tb);
+    m_viewMenuButton = new PrismaToolButton(tb);
     m_viewMenuButton->setObjectName(QStringLiteral("viewMenuButton"));
     m_viewMenuButton->setText(tr("Visualização"));
     m_viewMenuButton->setToolTip(tr("Visualização"));
@@ -245,7 +249,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     viewLayout->setContentsMargins(2, 2, 2, 2);
     viewLayout->setSpacing(2);
     for (QAction *action : {m_listAct, m_iconsAct}) {
-        auto *button = new QToolButton(viewButtons);
+        auto *button = new PrismaToolButton(viewButtons);
         button->setDefaultAction(action);
         button->setAccessibleName(action->text());
         button->setFocusPolicy(Qt::TabFocus);
@@ -253,7 +257,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     }
     m_viewButtonsAction = tb->addWidget(viewButtons);
     tb->addWidget(m_viewMenuButton);
-    auto *createButton = new QToolButton(tb);
+    auto *createButton = new PrismaToolButton(tb);
     createButton->setObjectName(QStringLiteral("createButton"));
     createButton->setText(tr("+ Novo"));
     createButton->setAccessibleName(tr("Novo"));
@@ -351,6 +355,18 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     // ----- Aparência → Tema -----
     auto *appearanceMenu = m_filesMenu->addMenu(tr("Aparência"));
     appearanceMenu->setObjectName(QStringLiteral("appearanceMenu"));
+    m_animationsAct = appearanceMenu->addAction(tr("Animações da interface"));
+    m_animationsAct->setObjectName(QStringLiteral("animationsAction"));
+    m_animationsAct->setCheckable(true);
+    m_animationsAct->setChecked(m_ui.animations);
+    m_animationsAct->setToolTip(tr("Desligado, os estados aparecem imediatamente"));
+    connect(m_animationsAct, &QAction::triggered, this, [this](bool on) {
+        m_ui.animations = on;
+        PrismaMotion::setPreferenceEnabled(on);
+        const auto s = AppSettings::create();
+        saveUiPreferences(*s, m_ui);
+    });
+    appearanceMenu->addSeparator();
     m_themeMenu = appearanceMenu->addMenu(tr("Tema"));
     m_themeMenu->setObjectName(QStringLiteral("themeMenu"));
 
@@ -780,6 +796,11 @@ void MainWindow::syncSortActions()
 void MainWindow::applyUiPreferences(const UiPreferences &prefs)
 {
     m_ui = prefs;
+    PrismaMotion::setPreferenceEnabled(prefs.animations);
+    if (m_animationsAct) {
+        const QSignalBlocker blocked(m_animationsAct);
+        m_animationsAct->setChecked(prefs.animations);
+    }
     switch (prefs.preset) {
     case UiPreset::Compact:
         m_breadcrumbLimit = 2;
@@ -1110,7 +1131,7 @@ void MainWindow::rebuildBreadcrumb()
         return;
 
     if (tab->isHome()) {
-        auto *b = new QToolButton(m_pathBar);
+        auto *b = new PrismaToolButton(m_pathBar);
         b->setObjectName(QStringLiteral("breadcrumbButton"));
         b->setProperty("path", FileTab::HomeRoute);
         b->setToolTip(FileTab::HomeRoute);
@@ -1125,7 +1146,7 @@ void MainWindow::rebuildBreadcrumb()
     }
 
     if (tab->isRecentes()) {
-        auto *b = new QToolButton(m_pathBar);
+        auto *b = new PrismaToolButton(m_pathBar);
         b->setObjectName(QStringLiteral("breadcrumbButton"));
         b->setProperty("path", FileTab::RecentesRoute);
         b->setToolTip(FileTab::RecentesRoute);
@@ -1150,7 +1171,7 @@ void MainWindow::rebuildBreadcrumb()
     QVector<QToolButton *> buttons;
     buttons.reserve(segments.size());
     for (const Segment &s : segments) {
-        auto *b = new QToolButton(m_pathBar);
+        auto *b = new PrismaToolButton(m_pathBar);
         b->setObjectName(QStringLiteral("breadcrumbButton"));
         b->setProperty("path", s.path);
         b->setToolTip(s.path);

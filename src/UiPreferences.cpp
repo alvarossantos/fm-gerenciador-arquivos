@@ -141,6 +141,9 @@ UiPreferences loadUiPreferences(QSettings &settings)
     if (settings.contains(QLatin1String("ui/gridDate")))
         prefs.gridDate = settings.value(QLatin1String("ui/gridDate")).toBool();
 
+    if (settings.contains(QLatin1String("ui/animations")))
+        prefs.animations = settings.value(QLatin1String("ui/animations")).toBool();
+
     if (settings.contains(QLatin1String("theme/mode")))
         prefs.themeMode = themeModePrefFromKey(
             settings.value(QLatin1String("theme/mode")).toString());
@@ -159,6 +162,7 @@ void saveUiPreferences(QSettings &settings, const UiPreferences &prefs)
     settings.setValue(QLatin1String("ui/preview"), prefs.preview);
     settings.setValue(QLatin1String("ui/gridSize"), prefs.gridSize);
     settings.setValue(QLatin1String("ui/gridDate"), prefs.gridDate);
+    settings.setValue(QLatin1String("ui/animations"), prefs.animations);
     settings.setValue(QLatin1String("theme/mode"), themeModePrefKey(prefs.themeMode));
     settings.setValue(QLatin1String("theme/prismaPalette"), prefs.prismaPalette);
     settings.setValue(QLatin1String("theme/prismaImportFile"), prefs.prismaImportFile);

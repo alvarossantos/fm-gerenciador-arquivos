@@ -6,6 +6,11 @@
 #include <QProxyStyle>
 #include <QPropertyAnimation>
 
+// Instala (uma vez) o estilo no aplicativo. Um QSS aplicado por widget cria
+// um QStyleSheetStyle por cima do estilo do app, então o proxy precisa estar
+// na base da cadeia para continuar desenhando.
+void ensureMenuHoverStyle();
+
 // Estilo dos itens de menu: desenha um realce arredondado por cima do item
 // (hover ou seleção por teclado) com alfa animado em 120 ms. O item pai de um
 // submenu continua destacado enquanto o submenu está aberto, porque o estado

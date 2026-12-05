@@ -118,6 +118,7 @@ private:
     QAction *m_themeSystemAct = nullptr;
     QAction *m_themeShellAct = nullptr;
     QAction *m_themeImportAct = nullptr;
+    QAction *m_animationsAct = nullptr;
     QAction *m_presetCompactAct = nullptr;
     QAction *m_presetBalancedAct = nullptr;
     QAction *m_presetAdvancedAct = nullptr;

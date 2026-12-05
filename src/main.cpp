@@ -1,5 +1,6 @@
 #include "AppSettings.h"
 #include "MainWindow.h"
+#include "PrismaMotion.h"
 #include "SettingsMigration.h"
 #include "ThemeManager.h"
 
@@ -53,6 +54,23 @@ int main(int argc, char *argv[])
     elapsed.start();
 
     QApplication app(argc, argv);
+
+    // Movimento: preferência do usuário (menu Aparência) e, quando disponível,
+    // a preferência do ambiente. Sem gsettings/sem schema, o app anima.
+    PrismaMotion::setProbe([]() -> bool {
+        QProcess probe;
+        probe.start(QStringLiteral("gsettings"),
+                    {QStringLiteral("get"),
+                     QStringLiteral("org.gnome.desktop.interface"),
+                     QStringLiteral("enable-animations")});
+        if (!probe.waitForFinished(500))
+            return true;
+        const QByteArray out = probe.readAllStandardOutput().trimmed();
+        if (out.isEmpty())
+            return true;
+        return out == "true";
+    });
+
     QApplication::setApplicationName(AppSettings::application());
     QApplication::setOrganizationName(AppSettings::organization());
     QApplication::setDesktopFileName(AppSettings::application());
