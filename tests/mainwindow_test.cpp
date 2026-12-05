@@ -576,6 +576,7 @@ private slots:
     void recentesCopyShortcutCopiesPath();
     void recentesTruncatedAtTwoEightyPixels();
     void trashRouteShowsTitleAndDisablesUp();
+    void trashSupportsBothViews();
     void trashPlaceInSidebar();
     void trashLoadsWithoutManualServiceInjection();
 };
@@ -4939,6 +4940,33 @@ void MainWindowTest::trashRouteShowsTitleAndDisablesUp()
     QVERIFY(!w.findChild<QAction *>(QStringLiteral("upAction"))->isEnabled());
 }
 
+void MainWindowTest::trashSupportsBothViews()
+{
+    MainWindow w(QDir::homePath());
+    w.show();
+    auto *tab = w.findChild<FileTab *>();
+    QVERIFY(tab);
+    tab->setTrashService(new TrashService);
+    QVERIFY(tab->goTo(FileTab::TrashRoute));
+    QApplication::processEvents();
+
+    auto *tree = tab->findChild<QTreeView *>(QStringLiteral("fileList"));
+    auto *icons = tab->findChild<QListView *>(QStringLiteral("fileIcons"));
+    auto *grid = w.findChild<QAction *>(QStringLiteral("gridViewAction"));
+    auto *list = w.findChild<QAction *>(QStringLiteral("listViewAction"));
+    QVERIFY(tree && icons && grid && list);
+
+    grid->trigger();
+    QApplication::processEvents();
+    QVERIFY(icons->isVisible());
+    QVERIFY(!tree->isVisible());
+
+    list->trigger();
+    QApplication::processEvents();
+    QVERIFY(tree->isVisible());
+    QVERIFY(!icons->isVisible());
+}
+
 void MainWindowTest::trashPlaceInSidebar()
 {
     MainWindow w(QDir::homePath());
@@ -4957,6 +4985,12 @@ void MainWindowTest::trashPlaceInSidebar()
         }
     }
     QVERIFY(foundTrash);
+
+    // A entrada da Lixeira é própria (grupo "trash"), não um lugar genérico:
+    // abrir a rota precisa deixá-la selecionada na lateral.
+    QVERIFY(tab->goTo(FileTab::TrashRoute));
+    QCOMPARE(places->currentRow() >= 0, true);
+    QCOMPARE(places->currentItem()->data(Qt::UserRole).toString(), FileTab::TrashRoute);
 }
 
 void MainWindowTest::trashLoadsWithoutManualServiceInjection()

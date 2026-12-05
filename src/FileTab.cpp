@@ -1287,12 +1287,6 @@ bool FileTab::goTo(const QString &path, bool addHistory)
     const bool trash = path == TrashRoute;
     const bool virtualRoute = home || recentes || trash;
 
-    // Sai da Lixeira: desconecta o atalho Enter (apenas ativo na Lixeira).
-    if (m_path == TrashRoute && !trash) {
-        QObject::disconnect(m_trashTreeActivatedConnection);
-        QObject::disconnect(m_trashIconsActivatedConnection);
-    }
-
     if (!virtualRoute) {
         const QFileInfo fi(path);
         if (!fi.isDir()) {
@@ -1347,11 +1341,6 @@ bool FileTab::goTo(const QString &path, bool addHistory)
         m_icons->setRootIndex(QModelIndex());
         m_stack->setCurrentWidget(m_iconMode ? static_cast<QWidget *>(m_icons)
                                              : static_cast<QWidget *>(m_tree));
-        // Enter restaura o item selecionado, apenas na Lixeira.
-        m_trashTreeActivatedConnection = connect(m_tree, &QTreeView::activated, this,
-                                                 &FileTab::restoreSelected);
-        m_trashIconsActivatedConnection = connect(m_icons, &QListView::activated, this,
-                                                  &FileTab::restoreSelected);
     } else {
         m_proxySourceModel = m_proxy;
         m_tree->setModel(m_proxy);
@@ -1654,7 +1643,9 @@ void FileTab::rebuildPlaces()
         const QString path = it->data(Qt::UserRole).toString();
         const QString group = it->data(PlaceGroupRole).toString();
         if (path.isEmpty() || path == HomeRoute || path == RecentesRoute
-            || group == QStringLiteral("home") || group == QStringLiteral("recentes"))
+            || path == TrashRoute
+            || group == QStringLiteral("home") || group == QStringLiteral("recentes")
+            || group == QStringLiteral("trash"))
             continue;
         entries.append({it->icon(), it->text(), path});
     }
@@ -1720,6 +1711,12 @@ void FileTab::rebuildPlaces()
     recentesItem->setData(PlaceGroupRole, QStringLiteral("recentes"));
     recentesItem->setFlags(recentesItem->flags() & ~(Qt::ItemIsDragEnabled
                                                      | Qt::ItemIsDropEnabled));
+    auto *trashItem = new QListWidgetItem(QIcon::fromTheme(QStringLiteral("user-trash")),
+                                          tr("Lixeira"), m_places);
+    trashItem->setData(Qt::UserRole, TrashRoute);
+    trashItem->setData(PlaceGroupRole, QStringLiteral("trash"));
+    trashItem->setFlags(trashItem->flags() & ~(Qt::ItemIsDragEnabled
+                                               | Qt::ItemIsDropEnabled));
     addControl(tr("Mais…"), QStringLiteral("control-more"));
     addSection(tr("Dispositivos"), QStringLiteral("devices"));
     addControl(tr("Personalizar…"), QStringLiteral("control-customize"));
@@ -1743,8 +1740,8 @@ void FileTab::rebuildPlaces()
             hidden = group == QStringLiteral("control-more");
             break;
         }
-        // Grupo "recentes" nunca é ocultado: visível nos três presets
-        if (group == QStringLiteral("recentes"))
+        // Grupos "recentes" e "trash" nunca são ocultados: visíveis nos três presets
+        if (group == QStringLiteral("recentes") || group == QStringLiteral("trash"))
             hidden = false;
         m_places->item(i)->setHidden(hidden);
     }
@@ -1934,7 +1931,8 @@ void FileTab::applyUiPreferences(const UiPreferences &prefs)
 void FileTab::setIconMode(bool icons)
 {
     m_iconMode = icons;
-    if (!isVirtualRoute())
+    // Lixeira também usa as duas visões; apenas Início/Recentes têm páginas próprias.
+    if (!isVirtualRoute() || isTrash())
         m_stack->setCurrentWidget(icons ? static_cast<QWidget *>(m_icons) : static_cast<QWidget *>(m_tree));
 }
 

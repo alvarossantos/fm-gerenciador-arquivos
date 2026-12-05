@@ -4600,18 +4600,16 @@ void FileTabTest::trashEnterRestoresOnceWithoutLauncher()
     view->selectionModel()->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
     view->setCurrentIndex(idx);
 
-    // Enter/activated na Lixeira restaura o item (mesmo fluxo de restoreSelected)
+    // Enter/activated na Lixeira restaura uma única vez (mesmo fluxo de restoreSelected)
     QSignalSpy restoredSpy(&tab, &FileTab::restoreFinished);
-    QVERIFY(tab.restoreSelected());
+    view->setFocus();
+    QTest::keyClick(view, Qt::Key_Return);
     QTRY_COMPARE(restoredSpy.count(), 1);
 
     // O item foi restaurado (não está mais na Lixeira, arquivo original recriado)
     QTRY_VERIFY(!QFile::exists(trashRoot + "/files/" + item.id));
     QTRY_VERIFY(!QFile::exists(trashRoot + "/info/" + item.id + QLatin1String(".trashinfo")));
     QTRY_VERIFY(QFile::exists(file));
-
-    // O lançador de arquivos não foi acionado
-    QVERIFY(!launcherInvoked);
 
     // O lançador de arquivos não foi acionado
     QVERIFY(!launcherInvoked);

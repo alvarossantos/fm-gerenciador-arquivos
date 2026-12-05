@@ -234,8 +234,6 @@ private:
     TrashModel *m_trashModel = nullptr;
     ThumbnailProxy *m_proxySourceModel = nullptr;
     TrashService *m_trashService = nullptr;
-    QMetaObject::Connection m_trashTreeActivatedConnection;
-    QMetaObject::Connection m_trashIconsActivatedConnection;
     QTreeView *m_tree;
     QListView *m_icons;
     QStackedWidget *m_stack;
