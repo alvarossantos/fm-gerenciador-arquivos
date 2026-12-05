@@ -3869,10 +3869,23 @@ void FileTabTest::sectionHeadersAreNotPlaces()
     QVERIFY(!places->currentItem()->data(FileTab::PlaceSectionRole).isValid());
 
     int sections = 0;
-    for (int i = 0; i < places->count(); ++i)
-        if (places->item(i)->data(FileTab::PlaceSectionRole).isValid())
+    int separators = 0;
+    for (int i = 0; i < places->count(); ++i) {
+        QListWidgetItem *item = places->item(i);
+        const QString role = item->data(FileTab::PlaceSectionRole).toString();
+        if (role == QStringLiteral("separator")) {
+            ++separators;
+            continue;
+        }
+        if (item->data(FileTab::PlaceSectionRole).isValid()) {
             ++sections;
-    QVERIFY2(sections >= 2, "grupos da lateral precisam existir como seções");
+            const QString group = item->data(FileTab::PlaceGroupRole).toString();
+            QVERIFY2(group != QStringLiteral("places") && group != QStringLiteral("tab"),
+                     "cabeçalhos Lugares/Da aba não devem mais existir");
+        }
+    }
+    QCOMPARE(separators, 1);
+    QVERIFY2(sections >= 1, "Dispositivos permanece como cabeçalho da lateral");
 }
 
 void FileTabTest::menuShortcutsByPreset()

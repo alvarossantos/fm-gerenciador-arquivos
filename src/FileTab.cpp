@@ -690,6 +690,15 @@ public:
     void paint(QPainter *painter, const QStyleOptionViewItem &option,
                const QModelIndex &index) const override
     {
+        if (index.data(FileTab::PlaceSectionRole).toString() == QLatin1String("separator")) {
+            // Divisória não interativa: só a linha, sem destaque, foco ou seleção.
+            painter->save();
+            painter->setPen(QPen(option.palette.color(QPalette::Active, QPalette::Mid), 1));
+            const int y = option.rect.center().y();
+            painter->drawLine(option.rect.left() + 10, y, option.rect.right() - 10, y);
+            painter->restore();
+            return;
+        }
         if (!index.data(FileTab::FavoriteIndexRole).isValid()) {
             QStyledItemDelegate::paint(painter, option, index);
             return;
@@ -732,6 +741,8 @@ public:
 
     QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
+        if (index.data(FileTab::PlaceSectionRole).toString() == QLatin1String("separator"))
+            return QSize(0, 7);
         const QSize base = QStyledItemDelegate::sizeHint(option, index);
         if (!index.data(FileTab::FavoriteIndexRole).isValid())
             return base;
@@ -1065,6 +1076,8 @@ FileTab::FileTab(const QString &startPath, QWidget *parent) : QWidget(parent)
                 emit customizeRequested();
             return;
         }
+        if (it->data(PlaceSectionRole).isValid())
+            return;
         if (it->data(Qt::UserRole).toString() == HomeRoute) {
             goTo(HomeRoute);
             return;
@@ -1627,6 +1640,24 @@ void FileTab::toggleFavoritesSection()
             && !it->data(PlaceSectionRole).isValid())
             it->setHidden(m_favoritesCollapsed);
     }
+    updatePlacesSeparator();
+}
+
+void FileTab::updatePlacesSeparator()
+{
+    QListWidgetItem *separator = nullptr;
+    bool visibleFavorites = false;
+    for (int i = 0; i < m_places->count(); ++i) {
+        QListWidgetItem *it = m_places->item(i);
+        if (it->data(PlaceSectionRole).toString() == QStringLiteral("separator")) {
+            separator = it;
+            continue;
+        }
+        if (it->data(FavoriteIndexRole).isValid() && !it->isHidden())
+            visibleFavorites = true;
+    }
+    if (separator)
+        separator->setHidden(!visibleFavorites);
 }
 
 void FileTab::rebuildPlaces()
@@ -1677,14 +1708,20 @@ void FileTab::rebuildPlaces()
     home->setData(Qt::UserRole, HomeRoute);
     home->setData(PlaceGroupRole, QStringLiteral("home"));
     home->setFlags(home->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled));
-    addSection(tr("Lugares"), QStringLiteral("places"));
     for (const Entry &entry : entries) {
         auto *it = new QListWidgetItem(entry.icon, entry.label, m_places);
         it->setData(Qt::UserRole, entry.path);
         it->setData(PlaceGroupRole, QStringLiteral("places"));
         it->setFlags(it->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled));
     }
-    addSection(tr("Da aba"), QStringLiteral("tab"));
+    // Divisória visual entre os atalhos padrão e o bloco seguinte. É um item
+    // inerte (sem foco, seleção ou arraste) e só aparece quando há favoritos
+    // visíveis depois dela; caso contrário fica oculta.
+    auto *separator = new QListWidgetItem(m_places);
+    separator->setData(PlaceSectionRole, QStringLiteral("separator"));
+    separator->setData(PlaceGroupRole, QStringLiteral("separator"));
+    separator->setFlags(Qt::NoItemFlags);
+    separator->setSizeHint(QSize(0, 7));
     if (compact) {
         const int total = m_favorites ? m_favorites->count() : 0;
         addSection(tr("★ Favoritos (%1)").arg(total), QStringLiteral("favorites"));
@@ -1745,6 +1782,7 @@ void FileTab::rebuildPlaces()
             hidden = false;
         m_places->item(i)->setHidden(hidden);
     }
+    updatePlacesSeparator();
     m_rebuilding = false;
     updatePlacesSelection();
 }

@@ -201,6 +201,7 @@ private:
     void onSelectionChanged();
     void updatePreview();
     void updatePlacesSelection();
+    void updatePlacesSeparator();
     void addFavoriteViaDialog();
     void appendFavoriteActions(QMenu *menu, QListWidgetItem *item);
     void addNewMenu(QMenu *menu);
