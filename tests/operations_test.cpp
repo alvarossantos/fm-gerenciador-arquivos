@@ -2955,10 +2955,11 @@ void OperationsTest::clipboardClaimsSkipSecondMoveBatch()
     QCOMPARE(id2, quint64(2));
 
     QTRY_VERIFY_WITH_TIMEOUT(chunkReached.load(), 3000);
-    QVERIFY(finishedSpy.wait(10000));
+
     bool secondFinished = false;
-    const auto secondResults = resultsForBatch(finishedSpy, id2, &secondFinished);
-    QVERIFY(secondFinished);
+    QVector<FileOps::Result> secondResults;
+    QTRY_VERIFY_WITH_TIMEOUT((secondResults = resultsForBatch(finishedSpy, id2, &secondFinished), secondFinished),
+                             10000);
     QCOMPARE(secondResults.size(), 1);
     QCOMPARE(secondResults.at(0).status, FileOps::Status::Skipped);
     QCOMPARE(secondResults.at(0).detail, QStringLiteral("Origem já em outro lote de movimentação"));
@@ -2966,10 +2967,10 @@ void OperationsTest::clipboardClaimsSkipSecondMoveBatch()
     QCOMPARE(fileContents(src), payload);
 
     releaseChunk.store(true);
-    QVERIFY(finishedSpy.wait(10000));
     bool firstFinished = false;
-    const auto firstResults = resultsForBatch(finishedSpy, id1, &firstFinished);
-    QVERIFY(firstFinished);
+    QVector<FileOps::Result> firstResults;
+    QTRY_VERIFY_WITH_TIMEOUT((firstResults = resultsForBatch(finishedSpy, id1, &firstFinished), firstFinished),
+                             10000);
     QCOMPARE(firstResults.size(), 1);
     QCOMPARE(firstResults.at(0).status, FileOps::Status::Done);
     QCOMPARE(fileContents(firstDst.filePath(QStringLiteral("mover.bin"))), payload);

@@ -1286,13 +1286,17 @@ void FileTabTest::openWithUsesDesktopPathAndSeparateArgs()
     QVERIFY(QTest::qWaitForWindowExposed(&tab));
     auto *view = tab.findChild<QTreeView *>();
     QVERIFY(view);
-    const QModelIndex row = findRowNamed(view, QFileInfo(file).fileName());
-    QVERIFY(row.isValid());
 
-    runMenuAction(QStringList{QStringLiteral("Abrir com…"), QStringLiteral("Editor de Teste")});
-    openContextMenu(view, row);
-
-    QTRY_VERIFY_WITH_TIMEOUT(called, 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        ([&, view] {
+            const QModelIndex row = findRowNamed(view, QFileInfo(file).fileName());
+            if (!row.isValid())
+                return false;
+            runMenuAction(QStringList{QStringLiteral("Abrir com…"), QStringLiteral("Editor de Teste")});
+            openContextMenu(view, row);
+            return called;
+        }()),
+        3000);
     const QStringList expectedArgs{QStringLiteral("launch"), desktop, file};
     QCOMPARE(call.program, QStringLiteral("gio"));
     QCOMPARE(call.args, expectedArgs);
@@ -1516,24 +1520,36 @@ void FileTabTest::openWithFindsNestedDesktopUsingGioId()
     QVERIFY(QTest::qWaitForWindowExposed(&tab));
     auto *view = tab.findChild<QTreeView *>();
     QVERIFY(view);
-    QTRY_VERIFY_WITH_TIMEOUT(view->model()->rowCount(view->rootIndex()) >= 1, 3000);
-    const QModelIndex row = findRowNamed(view, QFileInfo(file).fileName());
-    QVERIFY(row.isValid());
-
     QStringList labels;
     setContextMenuHookForTests([&](QMenu *menu, const QStringList &) {
         labels = collectMenuLabels(menu);
         QTimer::singleShot(0, [] { closePopups(); });
     });
     const auto resetMenuHook = qScopeGuard([] { setContextMenuHookForTests({}); });
-    openContextMenu(view, row);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        ([&, view] {
+            const QModelIndex row = findRowNamed(view, QFileInfo(file).fileName());
+            if (!row.isValid())
+                return false;
+            labels.clear();
+            openContextMenu(view, row);
+            return labels.contains(QStringLiteral("Abrir com… > Editor Aninhado"));
+        }()),
+        3000);
     QVERIFY2(labels.contains(QStringLiteral("Abrir com… > Editor Aninhado")),
              qPrintable(labels.join(QStringLiteral(" | "))));
 
     setContextMenuHookForTests({});
-    runMenuAction(QStringList{QStringLiteral("Abrir com…"), QStringLiteral("Editor Aninhado")});
-    openContextMenu(view, row);
-    QTRY_VERIFY_WITH_TIMEOUT(called, 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        ([&, view] {
+            const QModelIndex row = findRowNamed(view, QFileInfo(file).fileName());
+            if (!row.isValid())
+                return false;
+            runMenuAction(QStringList{QStringLiteral("Abrir com…"), QStringLiteral("Editor Aninhado")});
+            openContextMenu(view, row);
+            return called;
+        }()),
+        3000);
     const QStringList expectedArgs{QStringLiteral("launch"), nested, file};
     QCOMPARE(call.program, QStringLiteral("gio"));
     QCOMPARE(call.args, expectedArgs);
@@ -1627,11 +1643,6 @@ void FileTabTest::openWithLaunchFailureReportsStatus()
     QVERIFY(QTest::qWaitForWindowExposed(&tab));
     auto *view = tab.findChild<QTreeView *>();
     QVERIFY(view);
-    const QModelIndex row = findRowNamed(view, QFileInfo(file).fileName());
-    QVERIFY(row.isValid());
-
-    runMenuAction(QStringList{QStringLiteral("Abrir com…"), QStringLiteral("Falha Teste")});
-    openContextMenu(view, row);
 
     const auto hasFailure = [&spy] {
         for (int i = 0; i < spy.count(); ++i)
@@ -1639,7 +1650,16 @@ void FileTabTest::openWithLaunchFailureReportsStatus()
                 return true;
         return false;
     };
-    QTRY_VERIFY_WITH_TIMEOUT(hasFailure(), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        ([&, view] {
+            const QModelIndex row = findRowNamed(view, QFileInfo(file).fileName());
+            if (!row.isValid())
+                return false;
+            runMenuAction(QStringList{QStringLiteral("Abrir com…"), QStringLiteral("Falha Teste")});
+            openContextMenu(view, row);
+            return hasFailure();
+        }()),
+        10000);
 }
 
 void FileTabTest::openWithCancelStartsNothing()
@@ -1668,13 +1688,17 @@ void FileTabTest::openWithCancelStartsNothing()
     QVERIFY(QTest::qWaitForWindowExposed(&tab));
     auto *view = tab.findChild<QTreeView *>();
     QVERIFY(view);
-    const QModelIndex row = findRowNamed(view, QFileInfo(file).fileName());
-    QVERIFY(row.isValid());
 
-    runMenuAction(QStringList{QStringLiteral("Abrir com…"), QStringLiteral("Escolher executável…")});
-    openContextMenu(view, row);
-
-    QVERIFY(chooserCalled);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        ([&, view] {
+            const QModelIndex row = findRowNamed(view, QFileInfo(file).fileName());
+            if (!row.isValid())
+                return false;
+            runMenuAction(QStringList{QStringLiteral("Abrir com…"), QStringLiteral("Escolher executável…")});
+            openContextMenu(view, row);
+            return chooserCalled;
+        }()),
+        3000);
     QVERIFY2(!launched, "cancelar o escolhedor não deve iniciar launch");
     QVERIFY(call.program.isEmpty());
 }
