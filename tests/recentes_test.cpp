@@ -8,6 +8,9 @@
 #include <QFileInfo>
 #include <QLockFile>
 #include <QProcess>
+#include "AppSettings.h"
+
+
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -38,7 +41,7 @@ private slots:
 private:
     static QSettings settings()
     {
-        return QSettings(QStringLiteral("fm"), QStringLiteral("fm"));
+        return QSettings(AppSettings::organization(), AppSettings::application());
     }
 
     QByteArray m_previousConfig;

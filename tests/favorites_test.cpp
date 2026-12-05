@@ -12,6 +12,9 @@
 #include <QLockFile>
 #include <QProcess>
 #include <QScopeGuard>
+#include "AppSettings.h"
+
+
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -45,7 +48,7 @@ private slots:
 private:
     static QSettings settings()
     {
-        return QSettings(QStringLiteral("fm"), QStringLiteral("fm"));
+        return QSettings(AppSettings::organization(), AppSettings::application());
     }
 
     QByteArray m_previousConfig;
@@ -269,8 +272,8 @@ void FavoritesModelTest::concurrentProcessesKeepBothAdditions()
 void FavoritesModelTest::saveFailureIsReportedAndNotApplied()
 {
     const QString blocked = m_config->filePath(QStringLiteral("bloqueado"));
-    QVERIFY(QDir().mkpath(blocked + QStringLiteral("/fm")));
-    QVERIFY(QDir().mkpath(blocked + QStringLiteral("/fm/fm.conf")));
+    QVERIFY(QDir().mkpath(blocked + QStringLiteral("/prisma")));
+    QVERIFY(QDir().mkpath(blocked + QStringLiteral("/prisma/prisma.conf")));
     const QString previousPath = QFileInfo(settings().fileName()).absolutePath();
     QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, blocked);
     const auto restore = qScopeGuard(
@@ -292,7 +295,7 @@ void FavoritesModelTest::saveFailureIsReportedAndNotApplied()
 void FavoritesModelTest::saveRetriesInSameWindowAfterWriteIsReleased()
 {
     const QString blocked = m_config->filePath(QStringLiteral("recuperacao"));
-    QVERIFY(QDir().mkpath(blocked + QStringLiteral("/fm/fm.conf")));
+    QVERIFY(QDir().mkpath(blocked + QStringLiteral("/prisma/prisma.conf")));
     const QString previousPath = QFileInfo(settings().fileName()).absolutePath();
     QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, blocked);
     const auto restore = qScopeGuard(
@@ -309,7 +312,7 @@ void FavoritesModelTest::saveRetriesInSameWindowAfterWriteIsReleased()
         QCOMPARE(model.count(), 0);
         QCOMPARE(spy.count(), 0);
 
-        QVERIFY(QDir(blocked + QStringLiteral("/fm")).rmdir(QStringLiteral("fm.conf")));
+        QVERIFY(QDir(blocked + QStringLiteral("/prisma")).rmdir(QStringLiteral("prisma.conf")));
         QVERIFY2(model.add(path, label),
                  "a mesma janela nao conseguiu salvar apos liberar a escrita");
         QCOMPARE(model.count(), 1);
@@ -336,7 +339,7 @@ int main(int argc, char *argv[])
                 marker.write("ok");
         };
         touch(args.at(4));
-        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+        QSettings s(AppSettings::organization(), AppSettings::application());
         FavoritesModel model(&s);
         const bool ok = model.add(args.at(2), args.at(3));
         touch(args.at(5));

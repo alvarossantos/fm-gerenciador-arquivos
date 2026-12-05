@@ -1,4 +1,5 @@
 #include "FavoritesModel.h"
+#include "AppSettings.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -21,7 +22,7 @@ FavoritesModel::FavoritesModel(QSettings *settings, QObject *parent)
     : QObject(parent), m_settings(settings)
 {
     if (!m_settings)
-        m_ownedSettings = new QSettings(QStringLiteral("fm"), QStringLiteral("fm"), this);
+        m_ownedSettings = AppSettings::createChild(this);
     if (!m_settings)
         m_settings = m_ownedSettings;
     load();
