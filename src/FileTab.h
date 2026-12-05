@@ -4,6 +4,9 @@
 #include <QRect>
 #include <QSize>
 #include <QStringList>
+#include <QGraphicsOpacityEffect>
+#include <QPointer>
+#include <QPropertyAnimation>
 #include <QWidget>
 
 #include <functional>
@@ -238,6 +241,12 @@ private:
     QTreeView *m_tree;
     QListView *m_icons;
     QStackedWidget *m_stack;
+    // Transição curta de entrada de pasta (fade na view de arquivos).
+    void startFolderTransition(QWidget *page);
+    void onFolderFadeFinished();
+    void releaseFolderEffect();
+    QPointer<QGraphicsOpacityEffect> m_folderEffect;
+    QPointer<QPropertyAnimation> m_folderFade;
     QWidget *m_homePage = nullptr;
     QListWidget *m_homeLocations = nullptr;
     QListWidget *m_homeRecentes = nullptr;

@@ -119,6 +119,12 @@ if(BUILD_TESTING)
   add_test(NAME menu_hover_test COMMAND menu_hover_test)
   set_tests_properties(menu_hover_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+  add_executable(folder_transition_test tests/folder_transition_test.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/RecentesModel.cpp src/RecentesManager.cpp src/RecentesWorker.cpp src/TrashService.cpp src/TrashModel.cpp src/PrismaMenu.cpp src/PrismaStyle.cpp src/PrismaMotion.cpp src/PrismaToolButton.cpp src/MenuHoverStyle.cpp)
+  target_include_directories(folder_transition_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(folder_transition_test PRIVATE Qt6::Widgets Qt6::Test)
+  add_test(NAME folder_transition_test COMMAND folder_transition_test)
+  set_tests_properties(folder_transition_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
   add_executable(settings_migration_test tests/settings_migration_test.cpp src/SettingsMigration.cpp)
   target_include_directories(settings_migration_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(settings_migration_test PRIVATE Qt6::Core Qt6::Test)

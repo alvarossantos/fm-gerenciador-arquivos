@@ -1,5 +1,11 @@
 #include "FileTab.h"
 #include "FavoritesModel.h"
+#include "PrismaMotion.h"
+#include "PrismaStyle.h"
+
+#include <QAbstractAnimation>
+#include <QGraphicsOpacityEffect>
+#include <QPropertyAnimation>
 #include "RecentesManager.h"
 #include "RecentesModel.h"
 #include "PrismaMenu.h"
@@ -1362,8 +1368,10 @@ bool FileTab::goTo(const QString &path, bool addHistory)
         const QModelIndex idx = m_proxy->mapFromSource(m_model->index(abs));
         m_tree->setRootIndex(idx);
         m_icons->setRootIndex(idx);
-        m_stack->setCurrentWidget(m_iconMode ? static_cast<QWidget *>(m_icons)
-                                             : static_cast<QWidget *>(m_tree));
+        QWidget *page = m_iconMode ? static_cast<QWidget *>(m_icons)
+                                   : static_cast<QWidget *>(m_tree);
+        m_stack->setCurrentWidget(page);
+        startFolderTransition(page);
     }
     updatePreview();
     updatePlacesSelection();
@@ -1375,6 +1383,65 @@ bool FileTab::goTo(const QString &path, bool addHistory)
                                               : (abs == QLatin1String("/") ? QStringLiteral("/")
                                                                              : QFileInfo(path).fileName()));
     return true;
+}
+
+void FileTab::releaseFolderEffect()
+{
+    // QWidget::setGraphicsEffect(nullptr) destrói o efeito anterior; o QPointer
+    // zera sozinho nesse caso. Sem widget dono, a destruição é nossa.
+    if (!m_folderEffect)
+        return;
+    if (QWidget *owner = qobject_cast<QWidget *>(m_folderEffect->parent())) {
+        if (owner->graphicsEffect() == m_folderEffect) {
+            owner->setGraphicsEffect(nullptr);
+            return;
+        }
+    }
+    delete m_folderEffect;
+    m_folderEffect = nullptr;
+}
+
+void FileTab::onFolderFadeFinished()
+{
+    releaseFolderEffect();
+}
+
+void FileTab::startFolderTransition(QWidget *page)
+{
+    if (!page)
+        return;
+
+    if (!PrismaMotion::enabled()) {
+        // Sem animação: nada de efeito pendente, estado final imediato.
+        if (m_folderFade)
+            m_folderFade->stop();
+        releaseFolderEffect();
+        return;
+    }
+
+    // Efeito anterior sai antes de parar o animador: se stop() disparar
+    // finished, onFolderFadeFinished não encontra nada para limpar.
+    releaseFolderEffect();
+    if (m_folderFade)
+        m_folderFade->stop();
+
+    if (!m_folderFade) {
+        m_folderFade = new QPropertyAnimation(this);
+        connect(m_folderFade, &QPropertyAnimation::finished, this,
+                &FileTab::onFolderFadeFinished);
+    }
+
+    // Navegações rápidas só deixam o destino atual: o animador é reutilizado,
+    // nunca empilhado.
+    m_folderEffect = new QGraphicsOpacityEffect(page);
+    page->setGraphicsEffect(m_folderEffect);
+    m_folderFade->setTargetObject(m_folderEffect);
+    m_folderFade->setPropertyName("opacity");
+    m_folderFade->setDuration(PrismaStyle::durationFolder());
+    m_folderFade->setStartValue(0.0);
+    m_folderFade->setEndValue(1.0);
+    m_folderFade->setEasingCurve(PrismaStyle::easingEnter());
+    m_folderFade->start();
 }
 
 bool FileTab::blockHomeAction()
