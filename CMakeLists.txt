@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(fm VERSION 0.1.0 LANGUAGES CXX)
+project(prisma VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,13 +11,14 @@ endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Svg)
 
-add_executable(fm
+add_executable(prisma
   resources/themes.qrc
   resources/icons.qrc
   src/main.cpp
   src/MainWindow.cpp
   src/FileTab.cpp
   src/ThemeManager.cpp
+  src/SettingsMigration.cpp
   src/ThumbnailProxy.cpp
   src/UiPreferences.cpp
   src/PrismaIcons.cpp
@@ -33,17 +34,17 @@ add_executable(fm
   src/TrashService.cpp
   src/TrashModel.cpp
 )
-target_link_libraries(fm PRIVATE Qt6::Widgets Qt6::Svg)
-target_compile_options(fm PRIVATE -Wall -Wextra)
+target_link_libraries(prisma PRIVATE Qt6::Widgets Qt6::Svg)
+target_compile_options(prisma PRIVATE -Wall -Wextra)
 
 include(CheckIPOSupported)
 check_ipo_supported(RESULT ipo_ok OUTPUT ipo_msg)
 if(ipo_ok AND CMAKE_BUILD_TYPE STREQUAL "Release")
-  set_property(TARGET fm PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
+  set_property(TARGET prisma PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
 endif()
 
-install(TARGETS fm RUNTIME DESTINATION bin)
-install(FILES packaging/fm.desktop DESTINATION share/applications)
+install(TARGETS prisma RUNTIME DESTINATION bin)
+install(FILES packaging/prisma.desktop DESTINATION share/applications)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -75,7 +76,7 @@ if(BUILD_TESTING)
   target_link_libraries(trash_test PRIVATE Qt6::Widgets Qt6::Test)
   add_test(NAME trash_test COMMAND trash_test)
   set_tests_properties(trash_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-  add_test(NAME bench_smoke COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench_smoke.sh $<TARGET_FILE:fm>)
+  add_test(NAME bench_smoke COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench_smoke.sh $<TARGET_FILE:prisma>)
   add_executable(filetab_test tests/filetab_test.cpp src/PrismaMenu.cpp src/FileTab.cpp src/FavoritesModel.cpp src/ThumbnailProxy.cpp src/UiPreferences.cpp src/PropertiesDialog.cpp src/RecentesModel.cpp src/RecentesManager.cpp src/RecentesWorker.cpp src/TrashService.cpp src/TrashModel.cpp)
   target_include_directories(filetab_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(filetab_test PRIVATE Qt6::Widgets Qt6::Test)
@@ -101,6 +102,10 @@ if(BUILD_TESTING)
   target_link_libraries(settings_migration_test PRIVATE Qt6::Core Qt6::Test)
   add_test(NAME settings_migration_test COMMAND settings_migration_test)
   set_tests_properties(settings_migration_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  add_test(NAME settings_migration_e2e
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/settings_migration_e2e.sh $<TARGET_FILE:prisma>)
+  set_tests_properties(settings_migration_e2e PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    TIMEOUT 300)
 
   add_executable(operations_test tests/operations_test.cpp src/FileOperations.cpp src/OperationsManager.cpp src/OperationsPanel.cpp)
   target_include_directories(operations_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

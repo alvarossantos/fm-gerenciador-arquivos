@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "AppSettings.h"
 
 #include "PrismaIcons.h"
 #include "PrismaMenu.h"
@@ -78,8 +79,8 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
 {
     setWindowTitle(QStringLiteral("Prisma"));
     resize(1100, 680);
-    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
-    restoreGeometry(s.value(QStringLiteral("window/geometry")).toByteArray());
+    const auto s = AppSettings::create();
+    restoreGeometry(s->value(QStringLiteral("window/geometry")).toByteArray());
 
     m_tabs = new QTabWidget;
     m_tabs->setDocumentMode(true);
@@ -369,8 +370,8 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
         if (chosen.isEmpty())
             return;
         m_themeFile = chosen;
-        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
-        s.setValue(QStringLiteral("theme/file"), chosen);
+        const auto s = AppSettings::create();
+        s->setValue(QStringLiteral("theme/file"), chosen);
         applyThemeMode(ThemeModePref::Shell, QString(), QString());
     });
 
@@ -477,17 +478,17 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
         for (int i = 0; i < m_tabs->count(); ++i)
             static_cast<FileTab *>(m_tabs->widget(i))->setPreviewVisible(on);
         m_ui.preview = on;
-        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
-        s.setValue(QStringLiteral("ui/preview"), on);
+        const auto s = AppSettings::create();
+        s->setValue(QStringLiteral("ui/preview"), on);
     });
     auto applyGridLegends = [this] {
         m_ui.gridSize = m_gridSizeAct->isChecked();
         m_ui.gridDate = m_gridDateAct->isChecked();
         for (int i = 0; i < m_tabs->count(); ++i)
             static_cast<FileTab *>(m_tabs->widget(i))->setGridLegends(m_ui.gridSize, m_ui.gridDate);
-        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
-        s.setValue(QStringLiteral("ui/gridSize"), m_ui.gridSize);
-        s.setValue(QStringLiteral("ui/gridDate"), m_ui.gridDate);
+        const auto s = AppSettings::create();
+        s->setValue(QStringLiteral("ui/gridSize"), m_ui.gridSize);
+        s->setValue(QStringLiteral("ui/gridDate"), m_ui.gridDate);
     };
     connect(m_gridSizeAct, &QAction::toggled, this, applyGridLegends);
     connect(m_gridDateAct, &QAction::toggled, this, applyGridLegends);
@@ -565,7 +566,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
         statusBar()->showMessage(tr("Padrões restaurados"));
     });
 
-    m_ui = loadUiPreferences(s);
+    m_ui = loadUiPreferences(*s);
     m_themeMode = m_ui.themeMode;
     addTab(startPath);
     applyUiPreferences(m_ui);
@@ -807,8 +808,8 @@ void MainWindow::applyUiPreferences(const UiPreferences &prefs)
     syncToolbarActions();
     rebuildBreadcrumb();
 
-    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
-    saveUiPreferences(s, prefs);
+    const auto s = AppSettings::create();
+    saveUiPreferences(*s, prefs);
 }
 
 void MainWindow::setThemeFile(const QString &path)
@@ -835,9 +836,11 @@ void MainWindow::setThemeManager(ThemeManager *manager)
 QProcessEnvironment MainWindow::newWindowEnvironment()
 {
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    // O filho recebe a fonte por --theme-file quando Shell. Remover só aqui
-    // mantém o ambiente do processo atual (e invocações diretas de fm) intacto.
+    // O filho recebe a fonte por --theme-file quando Shell. Remover as duas
+    // variantes mantém o ambiente do processo atual intacto e garante que uma
+    // fonte herdada não reative o JSON da shell na janela nova.
     env.remove(QStringLiteral("FM_THEME_FILE"));
+    env.remove(QStringLiteral("PRISMA_THEME_FILE"));
     return env;
 }
 
@@ -875,8 +878,8 @@ void MainWindow::applyThemeMode(ThemeModePref mode, const QString &prismaId,
         m_ui.themeMode = mode;
         m_ui.prismaPalette = prismaId;
         m_ui.prismaImportFile = prismaImportFile;
-        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
-        saveUiPreferences(s, m_ui);
+        const auto s = AppSettings::create();
+        saveUiPreferences(*s, m_ui);
     }
 
     const QSignalBlocker blockSystem(m_themeSystemAct);
@@ -1241,8 +1244,8 @@ void MainWindow::resizeEvent(QResizeEvent *e)
 
 void MainWindow::closeEvent(QCloseEvent *e)
 {
-    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
-    s.setValue(QStringLiteral("window/geometry"), saveGeometry());
+    const auto s = AppSettings::create();
+    s->setValue(QStringLiteral("window/geometry"), saveGeometry());
 
     if (m_closePending) {
         e->ignore(); // shutdownFinished ainda não chegou: mantém janela, gerente e workers vivos

@@ -1,3 +1,4 @@
+#include "AppSettings.h"
 #include "ThemeManager.h"
 
 #include <QApplication>
@@ -26,7 +27,8 @@ QHash<QString, QColor> parseColors(const QByteArray &data)
     QJsonObject o = doc.object();
     if (o.value(QStringLiteral("colors")).isObject())
         o = o.value(QStringLiteral("colors")).toObject();
-    const QString mode = qEnvironmentVariable("FM_THEME_MODE", QStringLiteral("dark"));
+    // PRISMA_* prevalece sobre o alias legado FM_THEME_MODE.
+    const QString mode = AppSettings::themeModeFromEnvironment(QStringLiteral("dark"));
     if (o.value(mode).isObject())
         o = o.value(mode).toObject();
 
