@@ -17,6 +17,7 @@ struct UiPreferences {
     ThemeModePref themeMode = ThemeModePref::System;
     QString prismaPalette;
     QString prismaImportFile;
+    bool animations = true; // false = estados imediatos, sem transição
 };
 
 UiPreferences defaultUiPreferences(UiPreset preset);

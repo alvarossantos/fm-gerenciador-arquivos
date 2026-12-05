@@ -1,5 +1,7 @@
 #include "PrismaMenu.h"
 
+#include "MenuHoverStyle.h"
+
 #include <QMenu>
 
 namespace PrismaMenu {
@@ -12,6 +14,9 @@ void apply(QMenu *menu)
     menu->setAttribute(Qt::WA_TranslucentBackground);
     menu->setWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint
                          | Qt::NoDropShadowWindowHint);
+    // Realce dos itens animado: estilo na base da cadeia do app (sobrevive ao
+    // QSS), não por widget.
+    ensureMenuHoverStyle();
 
     const QList<QMenu *> submenus =
         menu->findChildren<QMenu *>(QString(), Qt::FindDirectChildrenOnly);

@@ -1,6 +1,9 @@
 #include "AppSettings.h"
 #include "ThemeManager.h"
 
+#include "AppSettings.h"
+#include "PrismaStyle.h"
+
 #include <QApplication>
 #include <QDir>
 #include <QFile>
@@ -222,12 +225,14 @@ void ThemeManager::applyDefault()
     m_applying = true;
     // Limpar o stylesheet antes de repor a paleta: a remoção do stylesheet
     // reajusta a paleta do app e, se viesse depois, sobreporia a nativa.
-    qApp->setStyleSheet(QString());
+    // No modo Sistema os controles deste PR ainda recebem o estilo escopado
+    // (barra e menus do app), derivado da paleta nativa.
+    qApp->setStyleSheet(PrismaStyle::controlsStyleSheet(m_nativePalette, /*scoped=*/true));
     qApp->setPalette(m_nativePalette);
     // O estilo pode resolver papéis ao aplicar a paleta; o que vale como
     // nativa é a paleta efetiva, não a cópia pré-resolução.
     m_nativePalette = qApp->palette();
-    m_appliedStyleSheet.clear();
+    m_appliedStyleSheet = PrismaStyle::controlsStyleSheet(m_nativePalette, /*scoped=*/true);
     m_applying = false;
     m_applied = false;
     emit themeApplied(false);
@@ -276,40 +281,59 @@ void ThemeManager::applyShellColors(const QHash<QString, QColor> &c)
     p.setColor(QPalette::Disabled, QPalette::Text, dis);
     p.setColor(QPalette::Disabled, QPalette::ButtonText, dis);
 
+    const PrismaStyle::Colors styleColors = PrismaStyle::colorsFor(p);
+    // Tokens compartilhados: raio, altura e paddings vêm de PrismaStyle. O
+    // realce dos itens de menu NÃO é CSS (seria instantâneo): quem pinta é o
+    // MenuHoverStyle, na base da cadeia de estilos do app.
     const QString qss = QStringLiteral(
         "QTreeView, QListView, QListWidget { border: none; outline: 0; }"
-        "QTreeView::item, QListView::item { border-radius: 6px; padding: 3px; }"
+        "QTreeView::item, QListView::item { border-radius: %1px; padding: 3px; }"
         "QTreeView::item:selected, QListView::item:selected, QListWidget::item:selected"
-        "  { background: %1; color: %2; }"
+        "  { background: %2; color: %3; }"
         "QTreeView::item:hover:!selected, QListView::item:hover:!selected, QListWidget::item:hover:!selected"
-        "  { background: %3; }"
-        "QHeaderView::section { background: %4; color: %5; border: none; padding: 5px 8px; }"
-        "QTabBar::tab { padding: 6px 14px; margin: 3px 2px; border-radius: 8px; }"
-        "QTabBar::tab:selected { background: %1; color: %2; }"
-        "QTabBar::tab:!selected:hover { background: %3; }"
+        "  { background: %4; }"
+        "QHeaderView::section { background: %5; color: %6; border: none; padding: 5px 8px; }"
+        "QTabBar::tab { padding: 6px 14px; margin: 3px 2px; border-radius: %7px; }"
+        "QTabBar::tab:selected { background: %2; color: %3; }"
+        "QTabBar::tab:!selected:hover { background: %4; }"
         "QTabWidget::pane { border: none; }"
-        "QToolBar { border: none; spacing: 4px; padding: 4px; background: %4; }"
-        "QToolButton { border-radius: 8px; padding: 5px; }"
-        "QToolButton:hover { background: %3; }"
-        "QToolButton:checked { background: %1; }"
-        "QLineEdit { border: 1px solid %6; border-radius: 8px; padding: 4px 10px; background: %7; }"
-        "QLineEdit:focus { border-color: %8; }"
-        "QMenu { background: %7; border: 1px solid %6; border-radius: 10px; padding: 4px; }"
-        "QMenu::item { padding: 6px 22px; border-radius: 6px; }"
-        "QMenu::item:selected { background: %1; color: %2; }"
-        "QSplitter::handle { background: %6; }"
-        "QStatusBar { background: %4; }"
-        "QTreeView:focus, QListView:focus, QListWidget:focus { border: 1px solid %9; outline: 0; }"
+        "QToolBar { border: none; spacing: 4px; padding: 4px; background: %5; }"
+        "QToolButton { border-radius: %7px; padding: 5px; min-height: %8px; }"
+        "QToolButton:hover { background: %4; }"
+        "QToolButton:pressed { background: %9; }"
+        "QToolButton:checked { background: %2; color: %3; }"
+        "QToolButton:focus { border: 1px solid %10; }"
+        "QLineEdit { border: 1px solid %11; border-radius: %7px; padding: 4px 10px; background: %12; }"
+        "QLineEdit:focus { border-color: %13; }"
+        "QMenu { background: %12; border: 1px solid %11; border-radius: %7px; padding: 4px; }"
+        "QMenu::item { padding: %14px %15px; border-radius: %16px; }"
+        "QMenu::item:disabled { color: %17; background: transparent; }"
+        "QMenu::separator { background: %11; height: 1px; margin: 3px 2px; }"
+        "QSplitter::handle { background: %11; }"
+        "QStatusBar { background: %5; }"
+        "QTreeView:focus, QListView:focus, QListWidget:focus { border: 1px solid %13; outline: 0; }"
         "QTreeView::item:selected:focus, QListView::item:selected:focus, QListWidget::item:selected:focus"
-        "  { background: %9; color: %10; }"
-        "QMenu::item:disabled { color: %11; background: transparent; }"
-        "QPushButton:disabled { color: %11; border: 1px solid %6; background: %4; }")
-        .arg(priCont.name(), onPriCont.name(), cHigh.name(), cMid.name(), onSurface.name(),
-             outline.name(), cLow.name(), primary.name())
+        "  { background: %13; color: %18; }"
+        "QPushButton:disabled { color: %17; border: 1px solid %11; background: %5; }")
+        .arg(PrismaStyle::radiusMenuItem())
+        .arg(priCont.name())
+        .arg(onPriCont.name())
+        .arg(cHigh.name())
+        .arg(cMid.name())
+        .arg(onSurface.name())
+        .arg(PrismaStyle::radiusControl())
+        .arg(PrismaStyle::buttonMinHeight())
+        .arg(styleColors.pressed.name())
+        .arg(primary.name())
+        .arg(outline.name())
+        .arg(cLow.name())
+        .arg(primary.name())
+        .arg(PrismaStyle::menuItemPaddingVertical())
+        .arg(PrismaStyle::menuItemPaddingHorizontal())
+        .arg(PrismaStyle::radiusMenuItem())
+        .arg(dis.name(QColor::HexArgb))
         .arg(p.color(QPalette::Highlight).name())
-        .arg(p.color(QPalette::HighlightedText).name())
-        .arg(p.color(QPalette::Disabled, QPalette::Text).name(QColor::HexArgb));
-
+        .arg(p.color(QPalette::HighlightedText).name());
     m_appliedStyleSheet = qss;
     m_appliedPalette = p;
     m_applying = true;

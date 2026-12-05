@@ -14,6 +14,7 @@ class UiPreferencesTest : public QObject {
 private slots:
     void defaultsMatchMockups();
     void missingKeyUsesSelectedPreset();
+    void animationsPreferenceRoundTrips();
     void invalidValuesFallBackToPreset();
     void normalizeColumnsSanitizes();
     void roundTrip();
@@ -64,6 +65,26 @@ void UiPreferencesTest::defaultsMatchMockups()
     QCOMPARE(advanced.preview, true);
     QCOMPARE(advanced.gridSize, false);
     QCOMPARE(advanced.gridDate, false);
+}
+
+void UiPreferencesTest::animationsPreferenceRoundTrips()
+{
+    TempConfig config;
+    QSettings settings(AppSettings::organization(), AppSettings::application());
+
+    // Padrão: animações ligadas.
+    QCOMPARE(loadUiPreferences(settings).animations, true);
+
+    UiPreferences off = loadUiPreferences(settings);
+    off.animations = false;
+    saveUiPreferences(settings, off);
+    QCOMPARE(settings.value(QLatin1String("ui/animations")).toBool(), false);
+    QCOMPARE(loadUiPreferences(settings).animations, false);
+
+    UiPreferences on = loadUiPreferences(settings);
+    on.animations = true;
+    saveUiPreferences(settings, on);
+    QCOMPARE(loadUiPreferences(settings).animations, true);
 }
 
 void UiPreferencesTest::missingKeyUsesSelectedPreset()
