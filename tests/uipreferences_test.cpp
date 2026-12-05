@@ -6,6 +6,7 @@
 #include <QSettings>
 #include <QTemporaryDir>
 
+#include "AppSettings.h"
 #include "UiPreferences.h"
 
 class UiPreferencesTest : public QObject {
@@ -68,7 +69,7 @@ void UiPreferencesTest::defaultsMatchMockups()
 void UiPreferencesTest::missingKeyUsesSelectedPreset()
 {
     TempConfig config;
-    QSettings settings(QStringLiteral("fm"), QStringLiteral("fm"));
+    QSettings settings(AppSettings::organization(), AppSettings::application());
 
     settings.setValue(QStringLiteral("ui/preset"), QStringLiteral("compact"));
     QVERIFY(!settings.contains(QStringLiteral("ui/iconSize")));
@@ -88,7 +89,7 @@ void UiPreferencesTest::missingKeyUsesSelectedPreset()
 void UiPreferencesTest::invalidValuesFallBackToPreset()
 {
     TempConfig config;
-    QSettings settings(QStringLiteral("fm"), QStringLiteral("fm"));
+    QSettings settings(AppSettings::organization(), AppSettings::application());
     settings.setValue(QStringLiteral("ui/preset"), QStringLiteral("balanced"));
     settings.setValue(QStringLiteral("ui/density"), 99);
     settings.setValue(QStringLiteral("ui/columns"),
@@ -125,7 +126,7 @@ void UiPreferencesTest::roundTrip()
     prefs.gridSize = true;
     prefs.gridDate = true;
 
-    QSettings settings(QStringLiteral("fm"), QStringLiteral("fm"));
+    QSettings settings(AppSettings::organization(), AppSettings::application());
     saveUiPreferences(settings, prefs);
     const UiPreferences loaded = loadUiPreferences(settings);
 

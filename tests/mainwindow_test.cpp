@@ -18,6 +18,9 @@
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
+#include "AppSettings.h"
+
+
 #include "TrashService.h"
 #include "TrashModel.h"
 #include <QHBoxLayout>
@@ -220,7 +223,7 @@ struct TempConfig {
     QByteArray previousEnv = qgetenv("XDG_CONFIG_HOME");
     bool wasSet = !previousEnv.isNull();
     const QString previousPath = QFileInfo(
-        QSettings(QStringLiteral("fm"), QStringLiteral("fm")).fileName()).absolutePath();
+        QSettings(AppSettings::organization(), AppSettings::application()).fileName()).absolutePath();
     QScopeGuard<std::function<void()>> restore;
 
     TempConfig()
@@ -377,7 +380,7 @@ bool operationsPanelShowsDone(QDockWidget *panel)
 
 void clearFavorites()
 {
-    QSettings(QStringLiteral("fm"), QStringLiteral("fm")).remove(QStringLiteral("favorites/items"));
+    QSettings(AppSettings::organization(), AppSettings::application()).remove(QStringLiteral("favorites/items"));
 }
 
 QListWidgetItem *favoriteItem(QListWidget *places, const QString &path)
@@ -579,6 +582,7 @@ private slots:
     void prismaCatalogActionsApplyPalette();
     void prismaImportPersistsAndApplies();
     void newWindowEnvironmentDropsInheritedShellFile();
+    void themeEnvPrefersPrismaOverLegacy();
     void themeShellActionAvailableWithoutSavedFile();
     void cliThemeFileDoesNotOverwriteSavedMode();
     void interfacePresetKeepsThemeMode();
@@ -2002,7 +2006,7 @@ void MainWindowTest::restoreDefaultsPersistsAfterRestart()
     MainWindow restarted(home);
     QVERIFY2(samePreferences(restarted.uiPreferences(), defaultUiPreferences(UiPreset::Balanced)),
              "preferências não sobreviveram ao reinício");
-    QSettings settings(QStringLiteral("fm"), QStringLiteral("fm"));
+    QSettings settings(AppSettings::organization(), AppSettings::application());
     QCOMPARE(settings.value(QStringLiteral("ui/preset")).toString(), QStringLiteral("balanced"));
 }
 
@@ -2024,7 +2028,7 @@ void MainWindowTest::previewTogglePersistsAfterRestart()
         preview->trigger();
         QVERIFY(preview->isChecked());
         QVERIFY2(w.uiPreferences().preview, "prévia não entrou nas preferências");
-        QSettings settings(QStringLiteral("fm"), QStringLiteral("fm"));
+        QSettings settings(AppSettings::organization(), AppSettings::application());
         QVERIFY(settings.value(QStringLiteral("ui/preview")).toBool());
         w.close();
     }
@@ -2063,7 +2067,7 @@ void MainWindowTest::gridLegendActionsPersistAndApplyToTabs()
         QVERIFY(size->isChecked());
         QVERIFY(w.uiPreferences().gridSize);
         QVERIFY(tab->gridSize());
-        QSettings settings(QStringLiteral("fm"), QStringLiteral("fm"));
+        QSettings settings(AppSettings::organization(), AppSettings::application());
         QVERIFY(settings.value(QStringLiteral("ui/gridSize")).toBool());
 
         date->trigger();
@@ -2092,7 +2096,7 @@ void MainWindowTest::gridLegendActionsPersistAndApplyToTabs()
              "Restaurar padrões deve zerar gridSize/gridDate");
     QVERIFY(!size->isChecked() && !date->isChecked());
     QVERIFY(!tab->gridSize() && !tab->gridDate());
-    QSettings settings(QStringLiteral("fm"), QStringLiteral("fm"));
+    QSettings settings(AppSettings::organization(), AppSettings::application());
     QVERIFY(settings.contains(QStringLiteral("ui/gridSize")));
     QVERIFY(settings.contains(QStringLiteral("ui/gridDate")));
     QVERIFY(!settings.value(QStringLiteral("ui/gridSize")).toBool());
@@ -2178,7 +2182,7 @@ void MainWindowTest::customizeDialogPersistsManualAdjustments()
         QCOMPARE(prefs.columns, selectedColumns);
         QVERIFY(prefs.preview);
 
-        QSettings settings(QStringLiteral("fm"), QStringLiteral("fm"));
+        QSettings settings(AppSettings::organization(), AppSettings::application());
         QCOMPARE(settings.value(QStringLiteral("ui/density")).toInt(), 0);
         QCOMPARE(settings.value(QStringLiteral("ui/iconSize")).toInt(), 32);
         QCOMPARE(settings.value(QStringLiteral("ui/columns")).toStringList(), selectedColumns);
@@ -3559,7 +3563,7 @@ void MainWindowTest::mainwindowOpensWithCorruptedFavorites()
     clearFavorites();
     QTemporaryDir root;
     QVERIFY(root.isValid());
-    QSettings(QStringLiteral("fm"), QStringLiteral("fm"))
+    QSettings(AppSettings::organization(), AppSettings::application())
         .setValue(QStringLiteral("favorites/items"), QStringLiteral("{"));
 
     MainWindow w(root.path());
@@ -4584,7 +4588,7 @@ void MainWindowTest::themeModeSwitchPersistsAndApplies()
     prisma->trigger();
     QApplication::processEvents();
 
-    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+    QSettings s(AppSettings::organization(), AppSettings::application());
     QCOMPARE(s.value(QStringLiteral("theme/mode")).toString(), QStringLiteral("prisma"));
     QCOMPARE(s.value(QStringLiteral("theme/prismaPalette")).toString(), QStringLiteral("nord"));
     QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#2e3440")));
@@ -4651,7 +4655,7 @@ void MainWindowTest::prismaImportPersistsAndApplies()
     menuAction(menu, QStringLiteral("Importar JSON…"))->trigger();
     QApplication::processEvents();
 
-    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+    QSettings s(AppSettings::organization(), AppSettings::application());
     QCOMPARE(s.value(QStringLiteral("theme/mode")).toString(), QStringLiteral("prisma"));
     QCOMPARE(s.value(QStringLiteral("theme/prismaImportFile")).toString(), import);
     QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#101014")));
@@ -4659,21 +4663,27 @@ void MainWindowTest::prismaImportPersistsAndApplies()
 
 void MainWindowTest::newWindowEnvironmentDropsInheritedShellFile()
 {
-    // Processo original iniciado com FM_THEME_FILE (modo Shell forçado): a
-    // janela filha não pode reativar o JSON herdado. O ambiente do processo
-    // atual fica intacto — só o filho recebe o ambiente preparado.
+    // Processo original iniciado com FM_THEME_FILE/PRISMA_THEME_FILE (modo
+    // Shell forçado): a janela filha não pode reativar o JSON herdado. O
+    // ambiente do processo atual fica intacto — só o filho recebe o preparado.
     TempConfig config;
     {
-        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+        QSettings s(AppSettings::organization(), AppSettings::application());
         s.setValue(QStringLiteral("theme/mode"), QStringLiteral("shell"));
     }
     const QByteArray oldEnv = qgetenv("FM_THEME_FILE");
+    const QByteArray oldPrismaEnv = qgetenv("PRISMA_THEME_FILE");
+    qputenv("PRISMA_THEME_FILE", "/tmp/paleta-prisma-herdada.json");
     qputenv("FM_THEME_FILE", "/tmp/paleta-herdada.json");
-    const auto restoreEnv = qScopeGuard([&oldEnv] {
+    const auto restoreEnv = qScopeGuard([&oldEnv, &oldPrismaEnv] {
         if (oldEnv.isNull())
             qunsetenv("FM_THEME_FILE");
         else
             qputenv("FM_THEME_FILE", oldEnv);
+        if (oldPrismaEnv.isNull())
+            qunsetenv("PRISMA_THEME_FILE");
+        else
+            qputenv("PRISMA_THEME_FILE", oldPrismaEnv);
     });
 
     QTemporaryDir dir;
@@ -4694,13 +4704,67 @@ void MainWindowTest::newWindowEnvironmentDropsInheritedShellFile()
     QApplication::processEvents();
     QCOMPARE(qgetenv("FM_THEME_FILE"), QByteArray("/tmp/paleta-herdada.json"));
 
-    // Caminho real do lançador de Nova janela: mesmo ambiente do helper.
-    QProcess child;
-    child.setProcessEnvironment(MainWindow::newWindowEnvironment());
-    child.start(QStringLiteral("sh"), {QStringLiteral("-c"),
-                                       QStringLiteral("printf '%s' \"${FM_THEME_FILE:-}\"")});
-    QVERIFY(child.waitForFinished(5000));
-    QCOMPARE(QString::fromUtf8(child.readAllStandardOutput()), QString());
+    // Caminho real do lançador de Nova janela: mesmo ambiente do helper. As duas
+    // variantes precisam sair do ambiente do filho.
+    for (const char *var : {"FM_THEME_FILE", "PRISMA_THEME_FILE"}) {
+        QProcess child;
+        child.setProcessEnvironment(MainWindow::newWindowEnvironment());
+        const QString probe = QStringLiteral("printf '%s' \"${%1:-}\"")
+                                  .arg(QString::fromUtf8(var));
+        child.start(QStringLiteral("sh"), {QStringLiteral("-c"), probe});
+        QVERIFY(child.waitForFinished(5000));
+        QCOMPARE(QString::fromUtf8(child.readAllStandardOutput()), QString());
+    }
+    // O ambiente do processo atual segue intacto.
+    QCOMPARE(qgetenv("FM_THEME_FILE"), QByteArray("/tmp/paleta-herdada.json"));
+    QCOMPARE(qgetenv("PRISMA_THEME_FILE"), QByteArray("/tmp/paleta-prisma-herdada.json"));
+}
+
+void MainWindowTest::themeEnvPrefersPrismaOverLegacy()
+{
+    // PRISMA_* prevalece sobre o alias legado FM_*; vazio conta como ausente.
+    const QByteArray oldFile = qgetenv("FM_THEME_FILE");
+    const QByteArray oldPrismaFile = qgetenv("PRISMA_THEME_FILE");
+    const QByteArray oldMode = qgetenv("FM_THEME_MODE");
+    const QByteArray oldPrismaMode = qgetenv("PRISMA_THEME_MODE");
+    const auto restore = qScopeGuard([&] {
+        if (oldFile.isNull())
+            qunsetenv("FM_THEME_FILE");
+        else
+            qputenv("FM_THEME_FILE", oldFile);
+        if (oldPrismaFile.isNull())
+            qunsetenv("PRISMA_THEME_FILE");
+        else
+            qputenv("PRISMA_THEME_FILE", oldPrismaFile);
+        if (oldMode.isNull())
+            qunsetenv("FM_THEME_MODE");
+        else
+            qputenv("FM_THEME_MODE", oldMode);
+        if (oldPrismaMode.isNull())
+            qunsetenv("PRISMA_THEME_MODE");
+        else
+            qputenv("PRISMA_THEME_MODE", oldPrismaMode);
+    });
+
+    qputenv("FM_THEME_FILE", "/legado.json");
+    qputenv("PRISMA_THEME_FILE", "/prisma.json");
+    QCOMPARE(AppSettings::themeFileFromEnvironment(), QStringLiteral("/prisma.json"));
+
+    qputenv("PRISMA_THEME_FILE", "");
+    QCOMPARE(AppSettings::themeFileFromEnvironment(), QStringLiteral("/legado.json"));
+
+    qunsetenv("FM_THEME_FILE");
+    QCOMPARE(AppSettings::themeFileFromEnvironment(), QString());
+
+    qputenv("FM_THEME_MODE", "light");
+    qputenv("PRISMA_THEME_MODE", "dark");
+    QCOMPARE(AppSettings::themeModeFromEnvironment(QStringLiteral("dark")), QStringLiteral("dark"));
+
+    qputenv("PRISMA_THEME_MODE", "");
+    QCOMPARE(AppSettings::themeModeFromEnvironment(QStringLiteral("dark")), QStringLiteral("light"));
+
+    qunsetenv("FM_THEME_MODE");
+    QCOMPARE(AppSettings::themeModeFromEnvironment(QStringLiteral("dark")), QStringLiteral("dark"));
 }
 
 void MainWindowTest::themeShellActionAvailableWithoutSavedFile()
@@ -4733,7 +4797,7 @@ void MainWindowTest::cliThemeFileDoesNotOverwriteSavedMode()
     // pode ser sobrescrito pela aplicação inicial.
     TempConfig config;
     {
-        QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+        QSettings s(AppSettings::organization(), AppSettings::application());
         s.setValue(QStringLiteral("theme/mode"), QStringLiteral("system"));
     }
     QTemporaryDir dir;
@@ -4746,7 +4810,7 @@ void MainWindowTest::cliThemeFileDoesNotOverwriteSavedMode()
     w.setThemeFile(file);
     w.setThemeManager(&manager);
     QCOMPARE(manager.mode(), ThemeManager::Mode::Shell);
-    QCOMPARE(QSettings(QStringLiteral("fm"), QStringLiteral("fm"))
+    QCOMPARE(QSettings(AppSettings::organization(), AppSettings::application())
                  .value(QStringLiteral("theme/mode")).toString(),
              QStringLiteral("system"));
 
@@ -4759,7 +4823,7 @@ void MainWindowTest::cliThemeFileDoesNotOverwriteSavedMode()
     // gravar Shell por cima do modo salvo.
     findAction(&w, QStringLiteral("Compacta"))->trigger();
     QApplication::processEvents();
-    QCOMPARE(QSettings(QStringLiteral("fm"), QStringLiteral("fm"))
+    QCOMPARE(QSettings(AppSettings::organization(), AppSettings::application())
                  .value(QStringLiteral("theme/mode")).toString(),
              QStringLiteral("system"));
     QCOMPARE(manager.mode(), ThemeManager::Mode::Shell);
@@ -4774,13 +4838,13 @@ void MainWindowTest::interfacePresetKeepsThemeMode()
     auto *menu = w.findChild<QMenu *>(QStringLiteral("themeMenu"));
     menuAction(menu, QStringLiteral("Nord"))->trigger();
     QApplication::processEvents();
-    QCOMPARE(QSettings(QStringLiteral("fm"), QStringLiteral("fm"))
+    QCOMPARE(QSettings(AppSettings::organization(), AppSettings::application())
                  .value(QStringLiteral("theme/mode")).toString(),
              QStringLiteral("prisma"));
 
     findAction(&w, QStringLiteral("Compacta"))->trigger();
     QApplication::processEvents();
-    QSettings s(QStringLiteral("fm"), QStringLiteral("fm"));
+    QSettings s(AppSettings::organization(), AppSettings::application());
     QCOMPARE(s.value(QStringLiteral("theme/mode")).toString(), QStringLiteral("prisma"));
     QCOMPARE(s.value(QStringLiteral("theme/prismaPalette")).toString(), QStringLiteral("nord"));
     QCOMPARE(qApp->palette().color(QPalette::Window), QColor(QStringLiteral("#2e3440")));
